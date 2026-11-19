@@ -16,6 +16,7 @@ endif
 
 ifdef JAG_TOIT_REPO_PATH
 SDK_PATH := $(JAG_TOIT_REPO_PATH)/build/host/sdk
+S31_SETUP := $(wildcard $(JAG_TOIT_REPO_PATH)/tools/setup-idf-s31.sh)
 else
 SDK_PATH := $(BUILD_SDK_DIR)
 endif
@@ -95,6 +96,10 @@ all-chips:
 	make -C $(JAG_TOIT_REPO_PATH) ESP32_CHIP=esp32c6 esp32
 	make -C $(JAG_TOIT_REPO_PATH) ESP32_CHIP=esp32s2 esp32
 	make -C $(JAG_TOIT_REPO_PATH) ESP32_CHIP=esp32s3 esp32
+ifneq ($(S31_SETUP),)
+	$(S31_SETUP) --install
+	make -C $(JAG_TOIT_REPO_PATH) ESP32_CHIP=esp32s31 esp32
+endif
 
 .PHONY: force-rebuild-sdk
 force-rebuild-sdk:
@@ -110,6 +115,12 @@ download-sdk: $(BUILD_DIR)/$(JAG_BINARY)
 	rm -rf $(BUILD_SDK_DIR)
 	$(BUILD_DIR)/$(JAG_BINARY) --no-analytics setup sdk $(BUILD_SDK_DIR)
 
+TEST_CHIPS := esp32 esp32c3 esp32c6 esp32s2 esp32s3
+# The pinned release SDK has no S31 envelope. Test it with the source SDK.
+ifneq ($(S31_SETUP),)
+TEST_CHIPS += esp32s31
+endif
+
 .PHONY: test
 test: $(BUILD_DIR)/$(JAG_BINARY)
 	go test ./...
@@ -117,9 +128,9 @@ test: $(BUILD_DIR)/$(JAG_BINARY)
 		echo "$(BUILD_DIR)/$(JAG_BINARY) toit run $$test"; \
 		$(BUILD_DIR)/$(JAG_BINARY) toit run $$test || exit 1; \
 	done
-	@# Extract images for the standard chip variants.
+	@# Extract standard variants and S31 when the source SDK supports it.
 	@failed=0; \
-	for variant in esp32 esp32c3 esp32c6 esp32s2 esp32s3; do \
+	for variant in $(TEST_CHIPS); do \
 		tmp_dir=$$(mktemp -d) || exit 1; \
 		if $(BUILD_DIR)/$(JAG_BINARY) \
 				--no-analytics \
