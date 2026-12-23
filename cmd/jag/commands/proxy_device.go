@@ -57,6 +57,12 @@ type uartDevice struct {
 	syncId           int
 	// Whether a request failed. Data that belongs to it could still arrive.
 	isOutOfSync bool
+
+	// Whether the device might have been reset since the last call to Identify.
+	// It could then run a different firmware.
+	mightHaveReset bool
+	// Called with the current identity after the device might have been reset.
+	onIdentity func(*uartIdentity)
 }
 
 func newUartDevice(writer io.Writer, reader HasDataReader) *uartDevice {
@@ -69,10 +75,35 @@ func newUartDevice(writer io.Writer, reader HasDataReader) *uartDevice {
 		for {
 			// Synchronize every 5 seconds.
 			time.Sleep(5 * time.Second)
-			result.Sync()
+			result.syncAndRefresh()
 		}
 	}()
 	return result
+}
+
+// SetIdentityHandler sets the function that is called with the identity of the
+// device after the device might have been reset.
+func (d *uartDevice) SetIdentityHandler(handler func(*uartIdentity)) {
+	d.lock.Lock()
+	defer d.lock.Unlock()
+	d.onIdentity = handler
+}
+
+func (d *uartDevice) syncAndRefresh() error {
+	d.lock.Lock()
+	defer d.lock.Unlock()
+	if err := d.sync(); err != nil {
+		return err
+	}
+	if !d.mightHaveReset || d.onIdentity == nil {
+		return nil
+	}
+	identity, err := d.identify()
+	if err != nil {
+		return err
+	}
+	d.onIdentity(identity)
+	return nil
 }
 
 // Sync synchronizes the device with the server.
@@ -89,6 +120,11 @@ func (d *uartDevice) hasIncomingData() bool {
 }
 
 func (d *uartDevice) sync() error {
+	// The device announces itself after a reset. Otherwise, it only sends data
+	// when it is asked.
+	if d.isOutOfSync || d.hasIncomingData() {
+		d.mightHaveReset = true
+	}
 	// Drain any data that is buffered so far.
 	for d.underlyingReader.HasData() {
 		_, err := d.underlyingReader.Read(nil)
@@ -115,6 +151,7 @@ func (d *uartDevice) sync() error {
 			return err
 		}
 		// Send another request.
+		d.mightHaveReset = true
 	}
 	return fmt.Errorf("the device didn't respond to sync requests")
 }
@@ -158,6 +195,10 @@ type uartIdentity struct {
 func (d *uartDevice) Identify() (*uartIdentity, error) {
 	d.lock.Lock()
 	defer d.lock.Unlock()
+	return d.identify()
+}
+
+func (d *uartDevice) identify() (*uartIdentity, error) {
 	response, err := d.sendRequest(commandIdentify, []byte{})
 	if err != nil {
 		return nil, err
@@ -167,6 +208,7 @@ func (d *uartDevice) Identify() (*uartIdentity, error) {
 	if err != nil {
 		return nil, err
 	}
+	d.mightHaveReset = false
 	return &identity, nil
 }
 
@@ -198,7 +240,12 @@ func (d *uartDevice) Firmware(newFirmware []byte) error {
 	if err != nil {
 		return err
 	}
-	return d.streamChunked(newFirmware)
+	if err := d.streamChunked(newFirmware); err != nil {
+		return err
+	}
+	// The device activates the new firmware, which resets it.
+	d.isOutOfSync = true
+	return nil
 }
 
 func (d *uartDevice) Install(containerName string, defines map[string]interface{}, containerImage []byte) error {

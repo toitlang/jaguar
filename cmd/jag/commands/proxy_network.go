@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -58,12 +59,23 @@ func runProxyServer(ud *uartDevice, identity *uartIdentity) error {
 	}
 	localPort := localAddr.Port
 
-	identityPayload, err := createIdentityPayload(identity, localIP, localPort)
-	if err != nil {
+	proxied := &proxiedIdentity{address: "http://" + localIP + ":" + strconv.Itoa(localPort)}
+	if err := proxied.Set(identity); err != nil {
 		return err
 	}
+	ud.SetIdentityHandler(func(identity *uartIdentity) {
+		if *identity == *proxied.Get() {
+			return
+		}
+		if err := proxied.Set(identity); err != nil {
+			fmt.Println("Failed to update the identity of the proxied device:", err)
+			return
+		}
+		fmt.Printf("[jaguar.uart] INFO: the proxied device is now '%s' (id: '%s').\n", identity.Name, identity.Id)
+	})
 
 	checkValidDeviceId := func(w http.ResponseWriter, r *http.Request) bool {
+		identity := proxied.Get()
 		deviceId := r.Header.Get(headerDeviceId)
 		if deviceId != "" && deviceId != identity.Id {
 			w.WriteHeader(http.StatusForbidden)
@@ -76,6 +88,7 @@ func runProxyServer(ud *uartDevice, identity *uartIdentity) error {
 	}
 
 	checkSameSDK := func(w http.ResponseWriter, r *http.Request) bool {
+		identity := proxied.Get()
 		sdkVersion := r.Header.Get(headerSdkVersion)
 		if sdkVersion != "" && sdkVersion != identity.SdkVersion {
 			w.WriteHeader(http.StatusNotAcceptable)
@@ -107,7 +120,7 @@ func runProxyServer(ud *uartDevice, identity *uartIdentity) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/identify", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Add("Content-Type", "application/json")
-		w.Write(identityPayload)
+		w.Write(proxied.Payload())
 	})
 	mux.HandleFunc("/ping", func(w http.ResponseWriter, r *http.Request) {
 		if !checkValidDeviceId(w, r) {
@@ -223,7 +236,7 @@ func runProxyServer(ud *uartDevice, identity *uartIdentity) error {
 		if strings.HasSuffix(r.URL.Path, ".html") ||
 			strings.HasSuffix(r.URL.Path, ".css") ||
 			strings.HasSuffix(r.URL.Path, ".ico") {
-			serveBrowser(identity, w, r)
+			serveBrowser(proxied.Get(), w, r)
 		} else {
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -231,14 +244,49 @@ func runProxyServer(ud *uartDevice, identity *uartIdentity) error {
 
 	// Simulate a log print from the device.
 	fmt.Printf("[jaguar.uart] INFO: running Jaguar device '%s' (id: '%s'), proxied through 'http://%s:%d'.\n", identity.Name, identity.Id, localIP, localPort)
-	err = broadcastIdentity(identityPayload)
+	err = broadcastIdentity(proxied)
 	if err != nil {
 		return err
 	}
 	return http.Serve(listener, mux)
 }
 
-func createIdentityPayload(identity *uartIdentity, localIP string, localPort int) ([]byte, error) {
+// proxiedIdentity is the identity of the proxied device. It changes if the
+// device gets a new firmware.
+type proxiedIdentity struct {
+	address string
+
+	lock     sync.Mutex
+	identity *uartIdentity
+	payload  []byte
+}
+
+func (p *proxiedIdentity) Set(identity *uartIdentity) error {
+	payload, err := createIdentityPayload(identity, p.address)
+	if err != nil {
+		return err
+	}
+	p.lock.Lock()
+	defer p.lock.Unlock()
+	p.identity = identity
+	p.payload = payload
+	return nil
+}
+
+func (p *proxiedIdentity) Get() *uartIdentity {
+	p.lock.Lock()
+	defer p.lock.Unlock()
+	return p.identity
+}
+
+// Payload returns the message that is sent to other computers.
+func (p *proxiedIdentity) Payload() []byte {
+	p.lock.Lock()
+	defer p.lock.Unlock()
+	return p.payload
+}
+
+func createIdentityPayload(identity *uartIdentity, address string) ([]byte, error) {
 	jsonIdentity := map[string]interface{}{
 		"method": "jaguar.identify",
 		"payload": map[string]interface{}{
@@ -246,7 +294,7 @@ func createIdentityPayload(identity *uartIdentity, localIP string, localPort int
 			"id":         identity.Id,
 			"chip":       identity.Chip,
 			"sdkVersion": identity.SdkVersion,
-			"address":    "http://" + localIP + ":" + strconv.Itoa(localPort),
+			"address":    address,
 			"wordSize":   4,
 			"proxied":    true,
 		},
@@ -254,7 +302,7 @@ func createIdentityPayload(identity *uartIdentity, localIP string, localPort int
 	return json.Marshal(jsonIdentity)
 }
 
-func broadcastIdentity(identityPayload []byte) error {
+func broadcastIdentity(proxied *proxiedIdentity) error {
 	// Create a goroutine to send the payload every 200ms.
 	go func() {
 		for {
@@ -277,7 +325,7 @@ func broadcastIdentity(identityPayload []byte) error {
 			ticker := time.NewTicker(200 * time.Millisecond)
 
 			for range ticker.C {
-				_, err := conn.Write(identityPayload)
+				_, err := conn.Write(proxied.Payload())
 				if err != nil {
 					println("Error broadcasting payload:", err.Error())
 					ticker.Stop()

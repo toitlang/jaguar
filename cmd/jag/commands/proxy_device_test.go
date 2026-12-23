@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/toitware/ubjson"
 )
 
 // fakeUart is the device side of a serial connection.
@@ -108,6 +110,49 @@ func TestRequestAfterDeviceReset(t *testing.T) {
 	// The next request must synchronize first.
 	if err := runWithTimeout(t, 20*time.Second, d.Ping); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestIdentityIsRefreshedAfterReset(t *testing.T) {
+	version := "v1"
+	output := make(chan []byte, 100)
+	fake := &fakeUart{output: output, handler: func(command byte, payload []byte) []byte {
+		if command == commandSync {
+			return handleSync(payload)
+		}
+		encoded, err := ubjson.Marshal(map[string]interface{}{"name": "name", "id": "id", "sdkVersion": version})
+		if err != nil {
+			t.Error(err)
+		}
+		response := appendUint16Le(nil, uint16(len(encoded)+1))
+		response = append(response, command)
+		response = append(response, encoded...)
+		return append(response, '\n')
+	}}
+	d := newUartDevice(fake, &chanReader{ch: output})
+	if _, err := d.Identify(); err != nil {
+		t.Fatal(err)
+	}
+	refreshed := []string{}
+	d.SetIdentityHandler(func(identity *uartIdentity) {
+		refreshed = append(refreshed, identity.SdkVersion)
+	})
+	if err := d.syncAndRefresh(); err != nil {
+		t.Fatal(err)
+	}
+	if len(refreshed) != 0 {
+		t.Fatalf("the identity was refreshed without a reset")
+	}
+
+	version = "v2"
+	output <- []byte("Jaguar endpoint: name (id)\n")
+	for i := 0; i < 2; i++ {
+		if err := d.syncAndRefresh(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(refreshed) != 1 || refreshed[0] != "v2" {
+		t.Fatalf("expected one refresh with the new version, got %v", refreshed)
 	}
 }
 
