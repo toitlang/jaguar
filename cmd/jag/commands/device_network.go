@@ -76,14 +76,12 @@ const (
 // newRequest creates a request to the device, with the device ID and SDK
 // version headers set.
 func (d DeviceNetwork) newRequest(ctx context.Context, sdk *SDK, method string, path string, body io.Reader) (*http.Request, error) {
-	lanIp, err := getLanIp()
-	if err != nil {
-		return nil, err
-	}
 	// If the device is on the same machine (proxied) use "localhost" instead of the
 	// public IP. This is more stable on Windows machines.
+	// Without a LAN IP the device can still be reachable, for example if it is
+	// simulated on this machine.
 	address := d.Address()
-	if strings.HasPrefix(address, "http://"+lanIp+":") {
+	if lanIp, err := getLanIp(); err == nil && strings.HasPrefix(address, "http://"+lanIp+":") {
 		address = "http://localhost:" + strings.TrimPrefix(address, "http://"+lanIp+":")
 	}
 	req, err := http.NewRequestWithContext(ctx, method, address+path, body)
