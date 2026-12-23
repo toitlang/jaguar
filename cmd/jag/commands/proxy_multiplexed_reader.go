@@ -8,6 +8,8 @@ import (
 	"bytes"
 	"encoding/base64"
 	"io"
+	"os"
+	"time"
 )
 
 const (
@@ -105,10 +107,32 @@ func multiplexReader(input io.Reader) (reader1, reader2 *chanReader) {
 type chanReader struct {
 	ch   <-chan []byte
 	errc <-chan error
+
+	deadline time.Time
+}
+
+// SetReadDeadline sets the deadline for following calls to Read.
+// They return os.ErrDeadlineExceeded if there isn't any data until then.
+// A zero value means that Read doesn't time out.
+func (cr *chanReader) SetReadDeadline(deadline time.Time) {
+	cr.deadline = deadline
 }
 
 func (cr *chanReader) Read(p []byte) (n int, err error) {
-	data, ok := <-cr.ch
+	var timeout <-chan time.Time
+	if !cr.deadline.IsZero() {
+		timer := time.NewTimer(time.Until(cr.deadline))
+		defer timer.Stop()
+		timeout = timer.C
+	}
+
+	var data []byte
+	var ok bool
+	select {
+	case data, ok = <-cr.ch:
+	case <-timeout:
+		return 0, os.ErrDeadlineExceeded
+	}
 	if !ok {
 		return 0, io.EOF
 	}
