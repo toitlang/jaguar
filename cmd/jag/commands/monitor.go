@@ -5,7 +5,6 @@
 package commands
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -100,7 +99,7 @@ func MonitorCmd() *cobra.Command {
 				}()
 			}
 
-			scanner := bufio.NewScanner(logReader)
+			scanner := newLineScanner(logReader)
 
 			envelope, err := cmd.Flags().GetString("envelope")
 			if err != nil {
