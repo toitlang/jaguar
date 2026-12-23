@@ -125,7 +125,8 @@ main device/Device endpoints/List:
 
 run-installed-containers -> none:
   registry_.do: | name/string image/uuid.Uuid defines/Map? |
-    start-image image "started" name defines
+    // One broken container must not prevent the others from starting.
+    catch --trace: start-image image "started" name defines
 
 serve device/Device endpoints/List -> none:
   if endpoints.size == 1:
@@ -344,15 +345,19 @@ start-image image/uuid.Uuid cause/string name/string? defines/Map -> none:
     wifi-manager.disable-network
 
     timeout := compute-timeout defines --wifi-disabled
-    was-started := start-image_ image cause name defines
-        --timeout=timeout
-        --on-stopped=:: | code/int |
-          // If Jaguar was disabled while running the container, now is the
-          // time to restart the HTTP server.
-          wifi-manager.enable-network
+    was-started := false
+    // An uncaught exception in this task would terminate Jaguar and thus reboot
+    // the device.
+    catch --trace:
+      was-started = start-image_ image cause name defines
+          --timeout=timeout
+          --on-stopped=:: | code/int |
+            // If Jaguar was disabled while running the container, now is the
+            // time to restart the HTTP server.
+            wifi-manager.enable-network
 
     if not was-started:
-      // Probably means that a firmware upgrade is pending.
+      // The container couldn't be started, or a firmware upgrade is pending.
       // Either way, the 'on-stopped' above won't be called, so we enable
       // the network again here.
       wifi-manager.enable-network
@@ -380,10 +385,7 @@ start-image_ -> bool
   nick := name ? "container '$name'" : "program $image"
   suffix := defines.is-empty ? "" : " with $defines"
 
-  interval/Duration? := null
-  if name and defines and defines.contains JAG-INTERVAL:
-    interval = Duration.parse defines[JAG-INTERVAL]
-  assert: not (not name and interval)
+  interval := name ? (compute-interval defines) : null
 
   if firmware-is-upgrade-pending:
     logger.info "Not running $nick because firmware is pending upgrade"
@@ -442,6 +444,19 @@ compute-timeout defines/Map --wifi-disabled/bool -> Duration?:
   else if jag-timeout:
     logger.error "invalid $JAG-TIMEOUT setting ($jag-timeout)"
   return wifi-disabled ? (Duration --s=10) : null
+
+/**
+Returns the interval of the given $defines.
+
+Containers stay installed when the device is restarted, so an interval that can't
+  be parsed must not throw. The container then only runs once.
+*/
+compute-interval defines/Map -> Duration?:
+  jag-interval := defines.get JAG-INTERVAL
+  if not jag-interval: return null
+  catch: return Duration.parse jag-interval
+  logger.error "invalid $JAG-INTERVAL setting ($jag-interval)"
+  return null
 
 install-firmware firmware-size/int reader/reader.Reader -> none:
   with-timeout --ms=300_000: flash-mutex.do:
