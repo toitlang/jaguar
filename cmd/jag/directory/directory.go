@@ -247,7 +247,7 @@ func GetAssetsPath(jagVersion string) (string, error) {
 func GetJaguarSnapshotPath(jagVersion string) (string, error) {
 	assetsPath, err := GetAssetsPath(jagVersion)
 	if err != nil {
-		return "", nil
+		return "", err
 	}
 
 	name := "jaguar.snapshot"

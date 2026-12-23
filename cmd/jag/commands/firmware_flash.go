@@ -141,6 +141,9 @@ func withFirmware(cmd *cobra.Command, args []string, probeChip probeChip, device
 		}
 		defer os.RemoveAll(tmpDir)
 		envelopePath, err = DownloadEnvelope(ctx, args[0], jagVersion, sdk.Version, tmpDir)
+		if err != nil {
+			return err
+		}
 	} else {
 		envelopePath, err = GetCachedFirmwareEnvelopePath(ctx, jagVersion, sdk.Version, chip)
 		if err != nil {
