@@ -299,22 +299,33 @@ func GetDeviceConfig() (*viper.Viper, error) {
 	return cfg, nil
 }
 
+// WriteConfig writes the configuration to its file.
+// Other processes never see a partially written file.
 func WriteConfig(cfg *viper.Viper) error {
 	file := cfg.ConfigFileUsed()
-	dir := filepath.Dir(file)
-	if _, err := os.Stat(dir); os.IsNotExist(err) {
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			return err
-		}
+	// If the file is a symbolic link, replace its target and not the link.
+	if resolved, err := filepath.EvalSymlinks(file); err == nil {
+		file = resolved
 	}
-
-	tmpFile := filepath.Join(filepath.Dir(file), ".config.tmp.yaml")
-	if err := cfg.WriteConfigAs(tmpFile); err != nil {
+	dir := filepath.Dir(file)
+	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
-	defer os.Remove(tmpFile)
 
-	return os.Rename(tmpFile, file)
+	// Several instances of Jaguar can write the configuration at the same time.
+	tmpFile, err := os.CreateTemp(dir, ".config.*.yaml")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmpFile.Name())
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+
+	if err := cfg.WriteConfigAs(tmpFile.Name()); err != nil {
+		return err
+	}
+	return os.Rename(tmpFile.Name(), file)
 }
 
 func Executable(str string) string {
