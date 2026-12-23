@@ -149,22 +149,24 @@ class UartClient:
         // Can't be a sync request.
         reader.skip (index + 1)
         continue
-      packet := reader.peek-bytes needed-packet-size
-      pos := 0
-      size := LITTLE-ENDIAN.uint16 packet pos
-      pos += 2
-      if size != sync-payload-size:
+      if not is-sync-packet_ (reader.peek-bytes needed-packet-size):
+        reader.skip needed-packet-size
         continue
-      if packet[pos++] != COMMAND-SYNC_:
-        continue
-      pos += 2  // Skip over sync-id.
-      SYNC-MAGIC_.size.repeat: | i |
-        // Note that we decrement the magic number.
-        if packet[pos++] != SYNC-MAGIC_[i] - 1:
-          continue
       // Found a sync packet.
       note-uart-proxy-activity
       return
+
+  static is-sync-packet_ packet/ByteArray -> bool:
+    pos := 0
+    size := LITTLE-ENDIAN.uint16 packet pos
+    pos += 2
+    if size != packet.size - FRAME-OVERHEAD_: return false
+    if packet[pos++] != COMMAND-SYNC_: return false
+    pos += 2  // Skip over sync-id.
+    SYNC-MAGIC_.do: | byte/int |
+      // Note that we decrement the magic number.
+      if packet[pos++] != byte - 1: return false
+    return true
 
   handle request/ByteArray -> none:
     logger.debug "handling request" --tags={"request": request}
