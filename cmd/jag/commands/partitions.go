@@ -127,26 +127,35 @@ func resolvePartitionTable(ctx context.Context, value string, jagVersion string,
 }
 
 func downloadPartitionTableToTemp(ctx context.Context, url string) (string, error) {
-	bundle, err := download(ctx, url)
-	if err != nil {
-		return "", err
-	}
-	defer bundle.Close()
-
 	file, err := os.CreateTemp("", "*.partitions.csv")
 	if err != nil {
 		return "", err
 	}
-	if _, err := io.Copy(file, bundle); err != nil {
-		file.Close()
-		os.Remove(file.Name())
-		return "", err
-	}
-	if err := file.Close(); err != nil {
+	file.Close()
+	if err := downloadPartitionTable(ctx, url, file.Name()); err != nil {
 		os.Remove(file.Name())
 		return "", err
 	}
 	return file.Name(), nil
+}
+
+func downloadPartitionTable(ctx context.Context, url string, path string) error {
+	bundle, err := download(ctx, url)
+	if err != nil {
+		return err
+	}
+	defer bundle.Close()
+
+	file, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(file, bundle)
+	closeErr := file.Close()
+	if err != nil {
+		return err
+	}
+	return closeErr
 }
 
 // getCachedPartitionTablePath returns the path to the cached partition table for
@@ -169,7 +178,9 @@ func getCachedPartitionTablePath(ctx context.Context, jagVersion string, sdkVers
 	url := getPartitionTableURL(sdkVersion, name)
 	fmt.Printf("Downloading partition table '%s' from %s ...\n", name, url)
 
-	tmpPath, err := downloadPartitionTableToTemp(ctx, url)
+	err = writeCacheFile(path, func(path string) error {
+		return downloadPartitionTable(ctx, url, path)
+	})
 	if err != nil {
 		fmt.Printf("Failed to download partition table: %v\n", err)
 		fmt.Printf("Make sure the name is correct. You can find supported partition tables at\n")
@@ -178,29 +189,7 @@ func getCachedPartitionTablePath(ctx context.Context, jagVersion string, sdkVers
 		fmt.Printf("Example: 'esp32-ota-1c0000-16mb'.\n")
 		return "", err
 	}
-	defer os.Remove(tmpPath)
-
-	if err := copyFile(tmpPath, path); err != nil {
-		return "", err
-	}
 
 	fmt.Printf("Successfully installed partition table '%s'\n", name)
 	return path, nil
-}
-
-func copyFile(src string, dst string) error {
-	source, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer source.Close()
-
-	destination, err := os.Create(dst)
-	if err != nil {
-		return err
-	}
-	defer destination.Close()
-
-	_, err = io.Copy(destination, source)
-	return err
 }

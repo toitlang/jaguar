@@ -338,7 +338,10 @@ func extractTarFile(fileReader io.Reader, destDir string, subDir string) error {
 		}
 	}
 
-	return nil
+	// The tar file can end before the compressed data. Read all of it, as the
+	// checksum is only verified at the end.
+	_, err := io.Copy(io.Discard, fileReader)
+	return err
 }
 
 func ReadLine() (string, error) {
