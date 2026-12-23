@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -237,6 +238,26 @@ func crashDecode(ctx context.Context, envelope string, backtrace string) error {
 	fmt.Println("Crash in native code:")
 	fmt.Println(backtrace)
 	return stacktraceCommand.Run()
+}
+
+// The scanner's default limit of 64KB is too small for large system messages,
+// such as heap dumps.
+const maxLineSize = 1024 * 1024
+
+// newLineScanner creates a scanner that returns the lines of the reader.
+// If a line is too long returns it in pieces, whereas the default scanner
+// would stop.
+func newLineScanner(reader io.Reader) *bufio.Scanner {
+	scanner := bufio.NewScanner(reader)
+	scanner.Buffer(nil, maxLineSize)
+	scanner.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		advance, token, err := bufio.ScanLines(data, atEOF)
+		if advance == 0 && len(data) >= maxLineSize {
+			return len(data), data, nil
+		}
+		return advance, token, err
+	})
+	return scanner
 }
 
 type Decoder struct {
