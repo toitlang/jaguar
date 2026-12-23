@@ -148,21 +148,16 @@ func SetupCmd(info Info) *cobra.Command {
 				keepOld = cfg.GetBool(CacheCfgKey + "." + CacheKeepOldCfgKey)
 			}
 			if !keepOld {
-				jagCacheDir, err := directory.GetJagCachePath("")
+				oldPaths, err := directory.GetOldCachePaths(jagVersion)
 				if err != nil {
 					return err
 				}
-				entries, err := os.ReadDir(jagCacheDir)
-				if err != nil {
-					return err
-				}
-				for _, entry := range entries {
-					if entry.IsDir() && entry.Name() != jagVersion {
-						toRemove := filepath.Join(jagCacheDir, entry.Name())
-						fmt.Printf("Removing old Jaguar cache at %s\n", toRemove)
-						if err := os.RemoveAll(toRemove); err != nil {
-							return err
-						}
+				for _, path := range oldPaths {
+					fmt.Printf("Removing old Jaguar cache at %s\n", path)
+					if err := os.RemoveAll(path); err != nil {
+						// The setup itself succeeded. On Windows, files can't be removed
+						// while they are used, for example by the language server.
+						fmt.Fprintf(os.Stderr, "Warning: couldn't remove the old cache: %v\n", err)
 					}
 				}
 			}
@@ -181,13 +176,18 @@ func SetupCmd(info Info) *cobra.Command {
 
 func SetupSdkCmd(info Info) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:          "sdk",
-		Short:        "Setup just the SDK",
+		Use:   "sdk <directory>",
+		Short: "Setup just the SDK",
+		Long: "Download the SDK and extract it into the given directory. The directory\n" +
+			"must be empty or not exist yet.",
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			if len(args) != 1 {
 				return fmt.Errorf("takes exactly one argument")
+			}
+			if err := checkEmptyDirectory(args[0]); err != nil {
+				return err
 			}
 			if err := downloadSdkTo(ctx, info.SDKVersion, args[0]); err != nil {
 				return err
@@ -196,6 +196,22 @@ func SetupSdkCmd(info Info) *cobra.Command {
 		},
 	}
 	return cmd
+}
+
+// checkEmptyDirectory returns an error if something exists at the given path that
+// would be lost if the path was replaced.
+func checkEmptyDirectory(path string) error {
+	entries, err := os.ReadDir(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if len(entries) != 0 {
+		return fmt.Errorf("the directory '%s' is not empty.\nChoose a different directory, or delete it first if it contains an old SDK", path)
+	}
+	return nil
 }
 
 func downloadAssets(ctx context.Context, version string) error {
