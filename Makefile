@@ -45,7 +45,7 @@ clean:
 .PHONY: jag
 jag: $(BUILD_DIR)/$(JAG_BINARY)
 
-$(BUILD_DIR)/$(JAG_BINARY): $(JAG_GO_SOURCES) $(wildcard cmd/jag/commands/partitions/*.csv)
+$(BUILD_DIR)/$(JAG_BINARY): $(JAG_GO_SOURCES)
 	$(GO_BUILD_FLAGS) go build -ldflags "$(GO_LINK_FLAGS)" -o $@ ./cmd/jag
 
 #############################

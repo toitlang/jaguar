@@ -116,9 +116,11 @@ func FirmwareUpdateCmd() *cobra.Command {
 
 			// We get a new ID for the device, so entries in the device flash stored
 			// by an older version are invalidated.
-			return withFirmware(cmd, args, nil, device, func(newID string, envelopeFile *os.File, config map[string]interface{}, partitionArgs []string) error {
+			return withFirmware(cmd, args, nil, device, func(newID string, envelopeFile *os.File, config map[string]interface{}, _ []string) error {
 
-				firmwareBin, err := ExtractFirmwareBin(ctx, sdk, envelopeFile.Name(), config, partitionArgs...)
+				// An update only replaces the app. The firmware tool refuses partition
+				// arguments for it.
+				firmwareBin, err := ExtractFirmwareBin(ctx, sdk, envelopeFile.Name(), config)
 				if err != nil {
 					return err
 				}
