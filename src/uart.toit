@@ -116,6 +116,8 @@ class UartClient:
         reader.skip (reader.index-of '\n') + 1
         continue
       handle data
+      // The caller activates the new firmware, which resets the device.
+      if firmware-is-upgrade-pending: return
 
   /**
   Announces this endpoint.
@@ -245,6 +247,7 @@ class UartClient:
     // Signal that we are ready to receive the firmware.
     send-response COMMAND-FIRMWARE_ #[]
     install-firmware firmware-size acking-reader
+    firmware-is-upgrade-pending = true
 
   handle-install-run data/ByteArray --run/bool=false --install/bool=false -> none:
     action := run ? "run" : "install"
