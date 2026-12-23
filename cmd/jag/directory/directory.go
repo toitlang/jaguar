@@ -325,6 +325,7 @@ func WriteConfig(cfg *viper.Viper) error {
 	if err := cfg.WriteConfigAs(tmpFile.Name()); err != nil {
 		return err
 	}
+	copyOwner(dir, tmpFile.Name())
 	return os.Rename(tmpFile.Name(), file)
 }
 
