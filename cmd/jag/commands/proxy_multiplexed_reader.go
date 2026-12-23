@@ -57,7 +57,7 @@ func multiplexReader(input io.Reader) (reader1, reader2 *chanReader) {
 				}
 				// Check if the rest of the token is in the accumulated data.
 				i := 0
-				for ; i < len(MagicToken)-1; i++ {
+				for ; i < len(MagicToken); i++ {
 					if i >= len(acc) {
 						break
 					}
@@ -86,7 +86,11 @@ func multiplexReader(input io.Reader) (reader1, reader2 *chanReader) {
 				encodedData := afterMagic[:newLineIndex]
 				data, err := base64.StdEncoding.DecodeString(string(encodedData))
 				if err != nil {
-					continue
+					// Not a valid message. Treat it like any other output.
+					packetSize := len(MagicToken) + newLineIndex + 1
+					ch1 <- acc[:packetSize]
+					acc = acc[packetSize:]
+					continue SearchMagic
 				}
 				ch2 <- data
 				acc = afterMagic[newLineIndex+1:]
@@ -105,9 +109,17 @@ func multiplexReader(input io.Reader) (reader1, reader2 *chanReader) {
 type chanReader struct {
 	ch   <-chan []byte
 	errc <-chan error
+	// The part of the last chunk that didn't fit into the buffer of the caller.
+	rest []byte
 }
 
+// Read reads the available data into p.
+// If p is nil, discards the data instead.
 func (cr *chanReader) Read(p []byte) (n int, err error) {
+	if len(cr.rest) > 0 {
+		return cr.consume(p, cr.rest), nil
+	}
+
 	data, ok := <-cr.ch
 	if !ok {
 		return 0, io.EOF
@@ -117,17 +129,22 @@ func (cr *chanReader) Read(p []byte) (n int, err error) {
 		if cr.errc == nil {
 			return 0, io.EOF
 		}
-		println("Error")
 		return 0, <-cr.errc
 	}
 
+	return cr.consume(p, data), nil
+}
+
+func (cr *chanReader) consume(p []byte, data []byte) int {
 	if p == nil {
-		return len(data), nil
+		cr.rest = nil
+		return len(data)
 	}
-	copy(p, data)
-	return len(data), nil
+	n := copy(p, data)
+	cr.rest = data[n:]
+	return n
 }
 
 func (cr *chanReader) HasData() bool {
-	return len(cr.ch) > 0
+	return len(cr.rest) > 0 || len(cr.ch) > 0
 }
