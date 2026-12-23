@@ -38,3 +38,11 @@ func TestExplicitUnavailablePortFails(t *testing.T) {
 		})
 	}
 }
+
+func TestLinuxFilterPaths(t *testing.T) {
+	ports := []string{"/dev/ttyS0", "/dev/ttyUSB0", "/dev/ttyUSB1", "/dev/ttyACM0", "/dev/ttyACM1", "/dev/ttyACM10"}
+	expected := strings.Join(ports[1:], " ")
+	if actual := strings.Join(linuxFilterPaths(ports), " "); actual != expected {
+		t.Fatalf("expected %q, got %q", expected, actual)
+	}
+}

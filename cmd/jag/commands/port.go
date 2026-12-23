@@ -230,7 +230,7 @@ func linuxFilterPaths(paths []string) []string {
 	res := []string(nil)
 	for _, path := range paths {
 		if strings.Contains(path, "tty") {
-			if strings.Contains(path, "USB") || strings.Contains(path, "ACM0") {
+			if strings.Contains(path, "USB") || strings.Contains(path, "ACM") {
 				res = append(res, path)
 			}
 		}
