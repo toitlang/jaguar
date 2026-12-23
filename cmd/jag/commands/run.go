@@ -60,6 +60,7 @@ func GetUuid(filename string) (uuid.UUID, error) {
 		fmt.Printf("Failed to open '%s'n", filename)
 		return uuid.Nil, err
 	}
+	defer source.Close()
 	reader := ar.NewReader(source)
 	readAtLeastOneEntry := false
 	for {
@@ -271,7 +272,7 @@ func sendCodeFromFile(
 		}
 		defer os.RemoveAll(tempdir)
 
-		snapshotFile, err := os.CreateTemp(tempdir, "jag_run_*.snapshot")
+		snapshotFile, err := createTemp(tempdir, "jag_run_*.snapshot")
 		if err != nil {
 			return err
 		}
@@ -382,13 +383,14 @@ func sendCodeFromFile(
 	}
 
 	if len(assetsMap) > 0 {
-		temporaryAssetsFile, err := os.CreateTemp("", "jag_run_*.assets")
+		temporaryAssetsFile, err := createTemp("", "jag_run_*.assets")
 		if err != nil {
 			return err
 		}
-		defer temporaryAssetsFile.Close()
 		defer os.Remove(temporaryAssetsFile.Name())
-		buildAssets(ctx, sdk, temporaryAssetsFile, assetsPath, assetsMap)
+		if err := buildAssets(ctx, sdk, temporaryAssetsFile, assetsPath, assetsMap); err != nil {
+			return fmt.Errorf("failed to create the assets for the -D settings: %w", err)
+		}
 		assetsPath = temporaryAssetsFile.Name()
 	}
 
@@ -416,17 +418,18 @@ func sendCodeFromFile(
 
 func buildAssets(ctx context.Context, sdk *SDK, output *os.File, inputPath string, assetsMap map[string]interface{}) error {
 	// Write the defines into a temporary file as JSON.
-	definesJsonFile, err := os.CreateTemp("", "jag_run_*.defines")
+	definesJsonFile, err := createTemp("", "jag_run_*.defines")
 	if err != nil {
 		return err
 	}
+	defer os.Remove(definesJsonFile.Name())
 	definesJson, err := json.Marshal(assetsMap)
 	if err != nil {
 		return err
 	}
-	os.WriteFile(definesJsonFile.Name(), definesJson, 0777)
-	defer definesJsonFile.Close()
-	defer os.Remove(definesJsonFile.Name())
+	if err := os.WriteFile(definesJsonFile.Name(), definesJson, 0777); err != nil {
+		return err
+	}
 
 	// Create a new assets file or copy the existing one.
 	if inputPath == "" {

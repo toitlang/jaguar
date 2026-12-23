@@ -241,20 +241,23 @@ func BuildFirmwareEnvelope(ctx context.Context, envelope EnvelopeOptions, device
 		return nil, err
 	}
 
-	envelopeFile, err := os.CreateTemp("", "*.envelope")
+	envelopeFile, err := createTemp("", "*.envelope")
 	if err != nil {
 		return nil, err
 	}
-	defer envelopeFile.Close()
+	success := false
+	defer func() {
+		if !success {
+			os.Remove(envelopeFile.Name())
+		}
+	}()
 
 	if envelope.ExcludeJaguar {
-		source, err := os.Open(envelope.Path)
+		content, err := os.ReadFile(envelope.Path)
 		if err != nil {
 			return nil, err
 		}
-		_, err = io.Copy(envelopeFile, source)
-		source.Close()
-		if err != nil {
+		if err := os.WriteFile(envelopeFile.Name(), content, 0600); err != nil {
 			return nil, err
 		}
 	} else {
@@ -272,21 +275,21 @@ func BuildFirmwareEnvelope(ctx context.Context, envelope EnvelopeOptions, device
 			return nil, err
 		}
 
-		configAssetJsonFile, err := os.CreateTemp("", "*.json.assets")
+		configAssetJsonFile, err := createTemp("", "*.json.assets")
 		if err != nil {
 			return nil, err
 		}
-		defer configAssetJsonFile.Close()
+		defer os.Remove(configAssetJsonFile.Name())
 
 		if err := os.WriteFile(configAssetJsonFile.Name(), configAssetJson, 0666); err != nil {
 			return nil, err
 		}
 
-		assetsFile, err := os.CreateTemp("", "*.assets")
+		assetsFile, err := createTemp("", "*.assets")
 		if err != nil {
 			return nil, err
 		}
-		defer assetsFile.Close()
+		defer os.Remove(assetsFile.Name())
 
 		if err := runAssetsTool(ctx, sdk, assetsFile.Name(), "create"); err != nil {
 			return nil, err
@@ -313,6 +316,7 @@ func BuildFirmwareEnvelope(ctx context.Context, envelope EnvelopeOptions, device
 		return nil, err
 	}
 
+	success = true
 	return envelopeFile, nil
 }
 
@@ -429,7 +433,7 @@ func toHostname(name string) string {
 }
 
 func ExtractFirmwareBin(ctx context.Context, sdk *SDK, envelopePath string, config map[string]interface{}, extraArgs ...string) (*os.File, error) {
-	binaryFile, err := os.CreateTemp("", "firmware.bin.*")
+	binaryFile, err := createTemp("", "firmware.bin.*")
 	if err != nil {
 		return nil, err
 	}
@@ -442,7 +446,6 @@ func ExtractFirmwareBin(ctx context.Context, sdk *SDK, envelopePath string, conf
 	arguments = append(arguments, extraArgs...)
 
 	if err := runFirmwareToolWithConfig(ctx, sdk, envelopePath, config, arguments...); err != nil {
-		binaryFile.Close()
 		os.Remove(binaryFile.Name())
 		return nil, err
 	}
@@ -450,14 +453,13 @@ func ExtractFirmwareBin(ctx context.Context, sdk *SDK, envelopePath string, conf
 }
 
 func ExtractFirmware(ctx context.Context, sdk *SDK, envelopePath string, format string, config map[string]interface{}, extraArgs ...string) (*os.File, error) {
-	outputFile, err := os.CreateTemp("", "firmware-"+format+".*")
+	outputFile, err := createTemp("", "firmware-"+format+".*")
 	if err != nil {
 		return nil, err
 	}
 	arguments := []string{"extract", "--format", format, "-o", outputFile.Name()}
 	arguments = append(arguments, extraArgs...)
 	if err := runFirmwareToolWithConfig(ctx, sdk, envelopePath, config, arguments...); err != nil {
-		outputFile.Close()
 		os.Remove(outputFile.Name())
 		return nil, err
 	}
@@ -470,7 +472,7 @@ func setFirmwareProperty(ctx context.Context, sdk *SDK, envelope *os.File, key s
 
 func runFirmwareToolWithConfig(ctx context.Context, sdk *SDK, envelopePath string, config map[string]interface{}, args ...string) error {
 	if config != nil {
-		configFile, err := os.CreateTemp("", "*.json.config")
+		configFile, err := createTemp("", "*.json.config")
 		if err != nil {
 			return err
 		}
@@ -499,7 +501,7 @@ func runFirmwareTool(ctx context.Context, sdk *SDK, envelopePath string, args ..
 }
 
 func copySnapshotsIntoCache(ctx context.Context, sdk *SDK, envelope *os.File) error {
-	listFile, err := os.CreateTemp("", "firmware-list.*")
+	listFile, err := createTemp("", "firmware-list.*")
 	if err != nil {
 		return err
 	}
@@ -525,7 +527,7 @@ func copySnapshotsIntoCache(ctx context.Context, sdk *SDK, envelope *os.File) er
 			continue
 		}
 
-		snapshotFile, err := os.CreateTemp("", "firmware-snapshot.*")
+		snapshotFile, err := createTemp("", "firmware-snapshot.*")
 		if err != nil {
 			return err
 		}

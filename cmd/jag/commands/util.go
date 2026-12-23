@@ -228,11 +228,10 @@ func (s *SDK) Compile(ctx context.Context, snapshot string, entrypoint string, o
 }
 
 func (s *SDK) Build(ctx context.Context, device Device, snapshotPath string, assetsPath string) ([]byte, error) {
-	image, err := os.CreateTemp("", "*.image")
+	image, err := createTemp("", "*.image")
 	if err != nil {
 		return nil, err
 	}
-	image.Close()
 	defer os.Remove(image.Name())
 
 	bits := "-m32"
@@ -260,6 +259,22 @@ func (s *SDK) Build(ctx context.Context, device Device, snapshotPath string, ass
 
 func (s *SDK) PassThrough(ctx context.Context, args []string) *exec.Cmd {
 	return exec.CommandContext(ctx, s.ToitPath(), args...)
+}
+
+// createTemp is like os.CreateTemp, but closes the file.
+//
+// Most temporary files are written by the tools of the SDK, and only their name
+// is needed. On Windows a file can't be deleted while it is open.
+func createTemp(dir string, pattern string) (*os.File, error) {
+	file, err := os.CreateTemp(dir, pattern)
+	if err != nil {
+		return nil, err
+	}
+	if err := file.Close(); err != nil {
+		os.Remove(file.Name())
+		return nil, err
+	}
+	return file, nil
 }
 
 type gzipReader struct {
