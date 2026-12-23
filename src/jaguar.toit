@@ -241,25 +241,31 @@ flash-image image-size/int reader/reader.Reader name/string? defines/Map --crc32
           --initial_state=0xffff_ffff
           --xor_result=0xffff_ffff
       written-size := 0
+      id/uuid.Uuid? := null
       writer := containers.ContainerImageWriter image-size
-      while written-size < image-size:
-        data := reader.read
-        if not data: break
-        summer.add data
-        // This is really subtle, but because the firmware writing crosses the RPC
-        // boundary, the provided data might get neutered and handed over to another
-        // process. In that case, the size after the call to writer.write is zero,
-        // which isn't great for tracking progress. So we update the written size
-        // before calling out to writer.write.
-        written-size += data.size
-        writer.write data
-      actual-crc32 := summer.get-as-int
-      if actual-crc32 != crc32:
-        logger.error "CRC32 mismatch."
+      try:
+        while written-size < image-size:
+          data := reader.read
+          if not data: break
+          summer.add data
+          // This is really subtle, but because the firmware writing crosses the RPC
+          // boundary, the provided data might get neutered and handed over to another
+          // process. In that case, the size after the call to writer.write is zero,
+          // which isn't great for tracking progress. So we update the written size
+          // before calling out to writer.write.
+          written-size += data.size
+          writer.write data
+        actual-crc32 := summer.get-as-int
+        if actual-crc32 != crc32:
+          logger.error "CRC32 mismatch."
+          throw "CRC32 mismatch"
+        logger.debug "installing container image with $image-size bytes -> wrote $written-size bytes"
+        id = writer.commit --data=(name != null ? JAGUAR-INSTALLED-MAGIC : 0)
+      finally:
+        // If the upload was interrupted, the space in the flash must not stay
+        // reserved. Has no effect after a commit.
         writer.close
-        throw "CRC32 mismatch"
-      logger.debug "installing container image with $image-size bytes -> wrote $written-size bytes"
-      writer.commit --data=(name != null ? JAGUAR-INSTALLED-MAGIC : 0)
+      id
 
     return image
   unreachable
