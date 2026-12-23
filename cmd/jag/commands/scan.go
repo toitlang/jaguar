@@ -105,7 +105,7 @@ func ScanCmd() *cobra.Command {
 			}
 
 			cfg.Set("device", json)
-			return cfg.WriteConfig()
+			return directory.WriteConfig(cfg)
 		},
 	}
 

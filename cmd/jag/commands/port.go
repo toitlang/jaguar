@@ -82,7 +82,7 @@ func PortSetCmd() *cobra.Command {
 
 			if len(args) == 1 {
 				cfg.Set("port", args[0])
-				return cfg.WriteConfig()
+				return directory.WriteConfig(cfg)
 			}
 
 			_, err = GetPort(cfg, all, true)
@@ -255,7 +255,7 @@ func GetPort(cfg *viper.Viper, all bool, reset bool) (string, error) {
 		return "", err
 	}
 	cfg.Set("port", port)
-	if err := cfg.WriteConfig(); err != nil {
+	if err := directory.WriteConfig(cfg); err != nil {
 		return "", err
 	}
 	return port, nil
