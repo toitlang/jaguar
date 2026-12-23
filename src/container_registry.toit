@@ -95,6 +95,10 @@ class ContainerRegistry:
     // revision-number, even if it was uninstalled at some point.
     return id
 
+  /** The name of the installed container with the given $id, or null. */
+  name-of id/uuid.Uuid -> string?:
+    return name-by-id_.get id
+
   contains name/string -> bool:
     return id-by-name_.contains name
 

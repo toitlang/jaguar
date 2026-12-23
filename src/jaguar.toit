@@ -4,6 +4,7 @@
 
 import crypto.crc
 import http
+import io
 import log
 import reader
 import uuid
@@ -232,6 +233,35 @@ class Device:
         --chip=chip or "unknown"
         --config=config
 
+/**
+The offset of the image ID in the data of an image.
+
+An image consists of chunks that start with a word of relocation information. The
+  first chunk continues with the header of the flash allocation: a marker, a
+  checksum, and the ID.
+*/
+IMAGE-MARKER-OFFSET_ ::= system.BYTES-PER-WORD
+IMAGE-ID-OFFSET_ ::= IMAGE-MARKER-OFFSET_ + 8
+IMAGE-MARKER_ ::= 0xdeadface
+
+/**
+Extracts the image ID from the $data at the start of an image.
+Returns null if the data doesn't look like an image.
+*/
+image-id_ data/ByteArray -> uuid.Uuid?:
+  if data.size < IMAGE-ID-OFFSET_ + uuid.Uuid.SIZE: return null
+  if (io.LITTLE-ENDIAN.uint32 data IMAGE-MARKER-OFFSET_) != IMAGE-MARKER_: return null
+  // Copy the bytes, as the data might be handed over to another process.
+  return uuid.Uuid (data.copy IMAGE-ID-OFFSET_ (IMAGE-ID-OFFSET_ + uuid.Uuid.SIZE))
+
+/**
+Writes the image from the $reader to the flash.
+
+The system only knows one image for each ID. If there was a second one with the same
+  ID, its space would be lost, and after a restart the system could pick the wrong
+  one. Therefore, never writes an image that is already installed: if it doesn't have
+  a $name, uses the installed one, otherwise replaces it.
+*/
 flash-image image-size/int reader/reader.Reader name/string? defines/Map --crc32/int -> uuid.Uuid:
   with-timeout --ms=120_000: flash-mutex.do:
     image := registry_.install name defines:
@@ -241,25 +271,42 @@ flash-image image-size/int reader/reader.Reader name/string? defines/Map --crc32
           --initial_state=0xffff_ffff
           --xor_result=0xffff_ffff
       written-size := 0
-      writer := containers.ContainerImageWriter image-size
-      while written-size < image-size:
-        data := reader.read
-        if not data: break
-        summer.add data
-        // This is really subtle, but because the firmware writing crosses the RPC
-        // boundary, the provided data might get neutered and handed over to another
-        // process. In that case, the size after the call to writer.write is zero,
-        // which isn't great for tracking progress. So we update the written size
-        // before calling out to writer.write.
-        written-size += data.size
-        writer.write data
-      actual-crc32 := summer.get-as-int
-      if actual-crc32 != crc32:
-        logger.error "CRC32 mismatch."
-        writer.close
-        throw "CRC32 mismatch"
-      logger.debug "installing container image with $image-size bytes -> wrote $written-size bytes"
-      writer.commit --data=(name != null ? JAGUAR-INSTALLED-MAGIC : 0)
+      // Read enough to know the ID.
+      data/ByteArray? := reader.read
+      while data and data.size < (min image-size (IMAGE-ID-OFFSET_ + uuid.Uuid.SIZE)):
+        more := reader.read
+        if not more: break
+        data += more
+      id/uuid.Uuid? := data and image-id_ data
+      installed-name := id and registry_.name-of id
+      use-installed := installed-name and not name
+      if use-installed: logger.debug "image is already installed as '$installed-name'"
+      writer := use-installed ? null : containers.ContainerImageWriter image-size
+      try:
+        while written-size < image-size:
+          if not data: break
+          summer.add data
+          // This is really subtle, but because the firmware writing crosses the RPC
+          // boundary, the provided data might get neutered and handed over to another
+          // process. In that case, the size after the call to writer.write is zero,
+          // which isn't great for tracking progress. So we update the written size
+          // before calling out to writer.write.
+          written-size += data.size
+          if writer: writer.write data
+          if written-size < image-size: data = reader.read
+        actual-crc32 := summer.get-as-int
+        if actual-crc32 != crc32:
+          logger.error "CRC32 mismatch."
+          throw "CRC32 mismatch"
+        if writer:
+          logger.debug "installing container image with $image-size bytes -> wrote $written-size bytes"
+          if installed-name: registry_.uninstall installed-name
+          id = writer.commit --data=(name != null ? JAGUAR-INSTALLED-MAGIC : 0)
+      finally:
+        // If the upload was interrupted, the space in the flash must not stay
+        // reserved. Has no effect after a commit.
+        if writer: writer.close
+      id
 
     return image
   unreachable
