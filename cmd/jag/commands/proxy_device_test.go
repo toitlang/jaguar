@@ -74,6 +74,19 @@ func TestSyncDoesNotWaitAfterResponse(t *testing.T) {
 	}
 }
 
+func TestReadWithExpiredDeadline(t *testing.T) {
+	for i := 0; i < 100; i++ {
+		ch := make(chan []byte, 1)
+		ch <- []byte("data")
+		reader := &chanReader{ch: ch}
+		reader.SetReadDeadline(time.Now().Add(-time.Second))
+		// Data that is already there must be returned.
+		if _, err := reader.Read(nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestSyncRepeatsRequest(t *testing.T) {
 	requests := 0
 	d := startFakeUart(func(command byte, payload []byte) []byte {

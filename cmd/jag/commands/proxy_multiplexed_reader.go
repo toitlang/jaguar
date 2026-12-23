@@ -119,19 +119,24 @@ func (cr *chanReader) SetReadDeadline(deadline time.Time) {
 }
 
 func (cr *chanReader) Read(p []byte) (n int, err error) {
-	var timeout <-chan time.Time
-	if !cr.deadline.IsZero() {
-		timer := time.NewTimer(time.Until(cr.deadline))
-		defer timer.Stop()
-		timeout = timer.C
-	}
-
 	var data []byte
 	var ok bool
 	select {
 	case data, ok = <-cr.ch:
-	case <-timeout:
-		return 0, os.ErrDeadlineExceeded
+	default:
+		// Only look at the deadline if there isn't any data. If both are ready,
+		// then 'select' picks one of them randomly.
+		var timeout <-chan time.Time
+		if !cr.deadline.IsZero() {
+			timer := time.NewTimer(time.Until(cr.deadline))
+			defer timer.Stop()
+			timeout = timer.C
+		}
+		select {
+		case data, ok = <-cr.ch:
+		case <-timeout:
+			return 0, os.ErrDeadlineExceeded
+		}
 	}
 	if !ok {
 		return 0, io.EOF
