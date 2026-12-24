@@ -75,6 +75,10 @@ test-bundled service/FakeSystemService installed-id/Uuid:
   expect-equals bundled-id (flash bundled-id null)
   expect-equals [installed-id, bundled-id] service.images
 
+  // Installing it replaces the bundled image. Otherwise, it would run twice.
+  expect-equals bundled-id (flash bundled-id "driver")
+  expect-equals [installed-id, bundled-id] service.images
+
 flash id/Uuid name/string? --crc32/int?=null -> Uuid:
   image := create-image id
   return flash-image image.size (SmallReader image) name {:} --crc32=(crc32 or (checksum image))

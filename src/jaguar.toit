@@ -301,6 +301,9 @@ flash-image image-size/int reader/reader.Reader name/string? defines/Map --crc32
         if writer:
           logger.debug "installing container image with $image-size bytes -> wrote $written-size bytes"
           if installed-name: registry_.uninstall installed-name
+          // Stop the one of the firmware as well. It is back after a restart if the new
+          // one is uninstalled.
+          else if id and registry_.is-bundled id: containers.uninstall id
           id = writer.commit --data=(name != null ? JAGUAR-INSTALLED-MAGIC : 0)
       finally:
         // If the upload was interrupted, the space in the flash must not stay
