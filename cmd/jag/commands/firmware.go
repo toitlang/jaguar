@@ -138,11 +138,16 @@ func FirmwareUpdateCmd() *cobra.Command {
 				// have to scan and ping before they can use the device after the firmware update.
 				// If the update failed or if the device got a new IP address after rebooting, we
 				// will have to ping again.
+				oldID := device.ID()
 				device.SetID(newID)
 				device.SetSDKVersion(sdk.Version)
 				deviceCfg, err := directory.GetDeviceConfig()
 				if err != nil {
 					return err
+				}
+				// A device that was picked with '--device' doesn't become the default device.
+				if deviceCfg.GetString("device.id") != oldID {
+					return nil
 				}
 				deviceCfg.Set("device", device.ToJson())
 				return deviceCfg.WriteConfig()
