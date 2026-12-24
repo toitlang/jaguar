@@ -279,8 +279,8 @@ flash-image image-size/int reader/reader.Reader name/string? defines/Map --crc32
         data += more
       id/uuid.Uuid? := data and image-id_ data
       installed-name := id and registry_.name-of id
-      use-installed := installed-name and not name
-      if use-installed: logger.debug "image is already installed as '$installed-name'"
+      use-installed := id and not name and (installed-name != null or registry_.is-bundled id)
+      if use-installed: logger.debug "image is already installed"
       writer := use-installed ? null : containers.ContainerImageWriter image-size
       try:
         while written-size < image-size:

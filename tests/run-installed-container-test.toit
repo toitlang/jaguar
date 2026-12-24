@@ -48,9 +48,32 @@ main:
     expect-equals [id] service.images
     expect-not (registry_.contains "app")
     expect (registry_.contains "new-name")
+
+    test-bundled service id
   finally:
     // An installed service keeps the program alive.
     service.uninstall
+
+/**
+Tests that Jaguar leaves the containers alone that are part of the firmware.
+
+They could, for example, provide the network.
+*/
+test-bundled service/FakeSystemService installed-id/Uuid:
+  bundled-id := Uuid.uuid5 "test" "bundled"
+  service.images.add bundled-id
+  service.bundled[bundled-id] = "driver"
+  first-id := Uuid.uuid5 "test" "first"
+  second-id := Uuid.uuid5 "test" "second"
+
+  // The program of the previous 'jag run' is removed, but not the bundled one.
+  expect-equals first-id (flash first-id null)
+  expect-equals second-id (flash second-id null)
+  expect-equals [installed-id, bundled-id, second-id] service.images
+
+  // Running the same program doesn't write a second image with the same ID.
+  expect-equals bundled-id (flash bundled-id null)
+  expect-equals [installed-id, bundled-id] service.images
 
 flash id/Uuid name/string? --crc32/int?=null -> Uuid:
   image := create-image id
@@ -90,6 +113,8 @@ class FakeWriter extends ServiceResource:
 class FakeSystemService extends ServiceProvider implements ServiceHandler:
   /** The IDs of all images in the flash. Can contain duplicates. */
   images/List := []
+  /** The names of the containers that are part of the firmware. */
+  bundled/Map := {:}
 
   constructor:
     super "test/system" --major=1 --minor=0
@@ -104,7 +129,7 @@ class FakeSystemService extends ServiceProvider implements ServiceHandler:
   handle index/int arguments/any --gid/int --client/int -> any:
     if index == ContainerService.LIST-IMAGES-INDEX:
       result := []
-      images.do: result.add-all [it.to-byte-array, null, 0, 0]
+      images.do: result.add-all [it.to-byte-array, bundled.get it, 0, 0]
       return result
     if index == ContainerService.UNINSTALL-IMAGE-INDEX:
       images.remove (Uuid arguments)
