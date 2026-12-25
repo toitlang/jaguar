@@ -5,7 +5,9 @@
 package commands
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -193,12 +195,32 @@ func ContainerUninstallCmd() *cobra.Command {
 
 			name := args[0]
 			fmt.Printf("Uninstalling container '%s' on '%s' ...\n", name, device.Name())
-			return device.ContainerUninstall(ctx, sdk, name)
+			return uninstallContainer(ctx, sdk, device, name, os.Stderr)
 		},
 	}
 
 	cmd.Flags().StringP("device", "d", "", "use device with a given name, id, or address")
 	return cmd
+}
+
+// uninstallContainer uninstalls the container and writes a warning if the device doesn't
+// have it. The device itself only logs that, and answers as if all went well.
+// Not an error, so that scripts can uninstall a container that may not exist.
+func uninstallContainer(ctx context.Context, sdk *SDK, device Device, name string, warnings io.Writer) error {
+	containers, listErr := device.ContainerList(ctx, sdk)
+	if err := device.ContainerUninstall(ctx, sdk, name); err != nil {
+		return err
+	}
+	if listErr != nil {
+		return nil
+	}
+	for _, installed := range containers {
+		if installed == name {
+			return nil
+		}
+	}
+	fmt.Fprintf(warnings, "Warning: there was no container '%s' on '%s'\n", name, device.Name())
+	return nil
 }
 
 func padded(prefix string, total int) string {
