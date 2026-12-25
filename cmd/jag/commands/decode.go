@@ -257,6 +257,7 @@ func (d *Decoder) decode(forcePretty bool, forcePlain bool) {
 	}
 
 	Version := ""
+	envelope := d.envelope
 
 	postponed := []string{}
 
@@ -274,6 +275,10 @@ func (d *Decoder) decode(forcePretty bool, forcePlain bool) {
 		if strings.HasPrefix(line, versionPrefix) && strings.HasSuffix(line, ">") {
 			Version = line[len(versionPrefix) : len(line)-1]
 		}
+		if chip := chipFromRomMessage(line); chip != "" && d.envelope == "" {
+			// The addresses of native backtraces are different for each chip.
+			envelope = chip
+		}
 		if _, contains := POSTPONED_LINES[line]; contains {
 			postponed = append(postponed, line)
 		} else {
@@ -284,7 +289,7 @@ func (d *Decoder) decode(forcePretty bool, forcePlain bool) {
 					fmt.Printf("Decoding by `jag`, device has version <%s>\n", Version)
 					fmt.Printf(separator + "\n")
 				}
-				if err := serialDecode(d.context, d.envelope, line, forcePretty, forcePlain); err != nil {
+				if err := serialDecode(d.context, envelope, line, forcePretty, forcePlain); err != nil {
 					if len(postponed) != 0 {
 						fmt.Println(strings.Join(postponed, "\n"))
 						postponed = []string{}
@@ -304,4 +309,22 @@ func (d *Decoder) decode(forcePretty bool, forcePlain bool) {
 			}
 		}
 	}
+}
+
+// The ROM of all chips after the ESP32 prints a line like "ESP-ROM:esp32s3-20210327"
+// when the chip starts.
+const romMessagePrefix = "ESP-ROM:"
+
+// chipFromRomMessage returns the name of the chip if the line is the message that
+// its ROM prints. Otherwise returns "".
+func chipFromRomMessage(line string) string {
+	line = strings.TrimSpace(line)
+	if !strings.HasPrefix(line, romMessagePrefix) {
+		return ""
+	}
+	chip := strings.SplitN(line[len(romMessagePrefix):], "-", 2)[0]
+	if !strings.HasPrefix(chip, "esp32") {
+		return ""
+	}
+	return chip
 }
