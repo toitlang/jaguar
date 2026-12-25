@@ -355,6 +355,49 @@ type encoder interface {
 	Encode(interface{}) error
 }
 
+// unmarshalDefine parses the given string as JSON.
+//
+// Go represents all JSON numbers as floating-point numbers, which only have 53 bits of
+// precision. Integers that need more, like the IDs of some services, stay integers.
+func unmarshalDefine(str string) (interface{}, error) {
+	if !json.Valid([]byte(str)) {
+		return nil, fmt.Errorf("invalid JSON: %s", str)
+	}
+	decoder := json.NewDecoder(strings.NewReader(str))
+	decoder.UseNumber()
+	var result interface{}
+	if err := decoder.Decode(&result); err != nil {
+		return nil, err
+	}
+	return convertNumbers(result)
+}
+
+// convertNumbers replaces all instances of json.Number in the value.
+func convertNumbers(value interface{}) (interface{}, error) {
+	var err error
+	switch v := value.(type) {
+	case json.Number:
+		const maxPrecise = 1 << 53
+		if i, err := v.Int64(); err == nil && (i > maxPrecise || i < -maxPrecise) {
+			return i, nil
+		}
+		return v.Float64()
+	case []interface{}:
+		for i := range v {
+			if v[i], err = convertNumbers(v[i]); err != nil {
+				return nil, err
+			}
+		}
+	case map[string]interface{}:
+		for key := range v {
+			if v[key], err = convertNumbers(v[key]); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return value, nil
+}
+
 func parseDefineFlags(cmd *cobra.Command, flagName string) (map[string]interface{}, error) {
 	if !cmd.Flags().Changed(flagName) {
 		return nil, nil
@@ -379,8 +422,7 @@ func parseDefineFlags(cmd *cobra.Command, flagName string) (map[string]interface
 
 			// Try to parse the value as a JSON value and avoid turning
 			// it into a string if it is valid.
-			var unmarshalled interface{}
-			err := json.Unmarshal([]byte(valueString), &unmarshalled)
+			unmarshalled, err := unmarshalDefine(valueString)
 			if err == nil {
 				value = unmarshalled
 			} else {
