@@ -6,10 +6,10 @@ on:
       - "*"
       - "*/*"
   release:
-    # Note that edited doesn't trigger when the prerelease flag is changed.
-    # You also have to change the description slightly, if you want to change a
-    # prerelease to a release.
-    types: [ published, edited ]
+    # Triggers when a release is published, and when a prerelease is changed to
+    # a release. Don't add 'edited': changing the text of an old release would
+    # rebuild it, and set AUR and winget back to it.
+    types: [ released ]
   workflow_dispatch:
     inputs:
       sign_macos:
