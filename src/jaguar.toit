@@ -352,7 +352,8 @@ start-image image/uuid.Uuid cause/string name/string? defines/Map -> none:
           wifi-manager.enable-network
 
     if not was-started:
-      // Probably means that a firmware upgrade is pending.
+      // Probably means that a firmware upgrade is pending, or that the system
+      // couldn't start the container.
       // Either way, the 'on-stopped' above won't be called, so we enable
       // the network again here.
       wifi-manager.enable-network
@@ -367,6 +368,8 @@ started-containers_/Map ::= {:}
 
 /**
 Starts the given image, unless a firmware upgrade is pending.
+
+Logs an error if the system can't start the image.
 
 Returns whether the image was started or not.
 */
@@ -398,18 +401,7 @@ start-image_ -> bool
 
   cancel-timeout/Lambda? := null
 
-  // Start the image, but don't wait for it to run to completion.
-  container := containers.start image --on-stopped=:: | code/int |
-    started-containers_.remove image
-    if cancel-timeout: cancel-timeout.call
-
-    if code == 0:
-      logger.info "$nick stopped"
-    else:
-      logger.error "$nick stopped - exit code $code"
-
-    if on-stopped: on-stopped.call code
-
+  schedule-next-start := ::
     if interval:
       remaining-us := interval.in-us - (Time.monotonic-us - start-time)
       scheduled-callbacks.add (Duration --us=remaining-us+1) --callback=::
@@ -419,6 +411,28 @@ start-image_ -> bool
           if current-entry:
             logger.info "restarting container '$name' (interval restart)"
             start-image image "restarted" name current-entry[1]
+
+  // Start the image, but don't wait for it to run to completion.
+  container/containers.Container? := null
+  exception := catch:
+    container = containers.start image --on-stopped=:: | code/int |
+      started-containers_.remove image
+      if cancel-timeout: cancel-timeout.call
+
+      if code == 0:
+        logger.info "$nick stopped"
+      else:
+        logger.error "$nick stopped - exit code $code"
+
+      if on-stopped: on-stopped.call code
+
+      schedule-next-start.call
+  if exception:
+    // For example, because there isn't enough memory, or because the container was
+    // built with a different SDK. Don't let that affect Jaguar or other containers.
+    logger.error "$nick couldn't be started: $exception"
+    schedule-next-start.call
+    return false
   started-containers_[image] = container
 
   if timeout:
