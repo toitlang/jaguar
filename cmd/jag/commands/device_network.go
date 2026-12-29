@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/libp2p/go-reuseport"
@@ -76,6 +77,18 @@ var deviceClient = newDeviceClient()
 func newDeviceClient() *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = deviceProxy
+	dialer := &net.Dialer{
+		// The same values as in the default transport.
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+		Control: func(network, address string, conn syscall.RawConn) error {
+			return conn.Control(func(fd uintptr) {
+				// The connection also works without the timeout.
+				_ = setAcknowledgeTimeout(fd, lostDeviceTimeout)
+			})
+		},
+	}
+	transport.DialContext = dialer.DialContext
 	return &http.Client{Transport: transport}
 }
 
@@ -93,6 +106,13 @@ func deviceProxy(request *http.Request) (*url.URL, error) {
 
 const (
 	pingTimeout = 3000 * time.Millisecond
+
+	// lostDeviceTimeout is the time after which a device counts as lost, if it
+	// doesn't acknowledge the data that was sent to it.
+	//
+	// It must be longer than the breaks that a device makes while it writes to
+	// its flash or connects to the WiFi again.
+	lostDeviceTimeout = 60 * time.Second
 )
 
 // newRequest creates a request to the device, with the device ID and SDK

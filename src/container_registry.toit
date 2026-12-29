@@ -85,6 +85,9 @@ class ContainerRegistry:
 
   uninstall name/string -> uuid.Uuid?:
     id := id-by-name_.get name --if-absent=: return null
+    // Uninstalling would stop Jaguar. Without it, nobody can reach the device until
+    // it is reset.
+    if id == jaguar_: throw "'$name' is Jaguar itself"
     containers.uninstall id
     id-by-name_.remove name
     name-by-id_.remove id
