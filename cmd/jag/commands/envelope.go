@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/toitlang/jaguar/cmd/jag/directory"
 )
@@ -76,15 +77,14 @@ func storeGzipped(bundle io.ReadCloser, path string) error {
 	if err != nil {
 		return err
 	}
-	defer destination.Close()
 
 	// Copy the envelope to the file.
 	_, err = io.Copy(destination, gzipReader)
+	closeErr := destination.Close()
 	if err != nil {
 		return err
 	}
-
-	return nil
+	return closeErr
 }
 
 func DownloadEnvelope(ctx context.Context, path string, jagVersion string, version string, tmpDir string) (string, error) {
@@ -143,22 +143,61 @@ func downloadPublishedFirmware(ctx context.Context, jagVersion string, version s
 	firmwareURL := getFirmwareURL(version, model)
 	fmt.Printf("Downloading %s firmware from %s ...\n", model, firmwareURL)
 
-	envelopeFileName := GetFirmwareEnvelopeFileName(model)
-	envelopePath := filepath.Join(envelopesDir, envelopeFileName)
-	// First download to a temporary file, in case the download doesn't complete.
-	tmpEnvelopePath := envelopePath + ".tmp"
-	err = downloadGzipped(ctx, firmwareURL, tmpEnvelopePath)
-	if err != nil {
-		return err
-	}
-
-	// Rename the temporary file to the final file.
-	err = os.Rename(tmpEnvelopePath, envelopePath)
+	envelopePath := filepath.Join(envelopesDir, GetFirmwareEnvelopeFileName(model))
+	err = writeCacheFile(envelopePath, func(path string) error {
+		return downloadGzipped(ctx, firmwareURL, path)
+	})
 	if err != nil {
 		return err
 	}
 
 	fmt.Printf("Successfully installed %s firmware into %s\n", model, envelopesDir)
+	return nil
+}
+
+// writeCacheFile creates the file at the given path in the cache.
+//
+// Calls the given function with the path of a temporary file in the same
+// directory, and moves it to its final place when the content is complete.
+// Other instances of Jaguar may write the same file at the same time, so each of
+// them needs its own temporary file.
+func writeCacheFile(path string, write func(path string) error) error {
+	const suffix = ".tmp"
+	dir := filepath.Dir(path)
+
+	// Remove the temporary files of downloads that were interrupted.
+	if entries, err := os.ReadDir(dir); err == nil {
+		for _, entry := range entries {
+			info, err := entry.Info()
+			if err == nil && !entry.IsDir() && strings.HasSuffix(entry.Name(), suffix) && time.Since(info.ModTime()) > time.Hour {
+				os.Remove(filepath.Join(dir, entry.Name()))
+			}
+		}
+	}
+
+	file, err := os.CreateTemp(dir, filepath.Base(path)+".*"+suffix)
+	if err != nil {
+		return err
+	}
+	tmpPath := file.Name()
+	defer os.Remove(tmpPath)
+	if err := file.Close(); err != nil {
+		return err
+	}
+
+	if err := write(tmpPath); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpPath, 0644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		// On Windows, a file can't be replaced while it is used. In that case
+		// another instance has downloaded the same file.
+		if stat, statErr := os.Stat(path); statErr != nil || !stat.Mode().IsRegular() {
+			return err
+		}
+	}
 	return nil
 }
 
