@@ -73,6 +73,16 @@ func ContainerListCmd() *cobra.Command {
 	return cmd
 }
 
+// checkContainerName returns an error if the name is the one of Jaguar on the device.
+// Replacing or uninstalling that container stops Jaguar, and nobody can reach the
+// device until it is reset. Older devices don't check it themselves.
+func checkContainerName(name string) error {
+	if name == "jaguar" {
+		return fmt.Errorf("the container 'jaguar' is Jaguar itself and can't be replaced or uninstalled")
+	}
+	return nil
+}
+
 func ContainerInstallCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "install <name> <file>",
@@ -93,6 +103,11 @@ func ContainerInstallCmd() *cobra.Command {
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
+
+			name := args[0]
+			if err := checkContainerName(name); err != nil {
+				return err
+			}
 
 			deviceSelect, err := parseDeviceFlag(cmd)
 			if err != nil {
@@ -132,7 +147,6 @@ func ContainerInstallCmd() *cobra.Command {
 				return err
 			}
 
-			name := args[0]
 			defines, err := parseDefineFlags(cmd, "define")
 			if err != nil {
 				return err
@@ -176,6 +190,11 @@ func ContainerUninstallCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 
+			name := args[0]
+			if err := checkContainerName(name); err != nil {
+				return err
+			}
+
 			deviceSelect, err := parseDeviceFlag(cmd)
 			if err != nil {
 				return err
@@ -191,7 +210,6 @@ func ContainerUninstallCmd() *cobra.Command {
 				return err
 			}
 
-			name := args[0]
 			fmt.Printf("Uninstalling container '%s' on '%s' ...\n", name, device.Name())
 			return device.ContainerUninstall(ctx, sdk, name)
 		},

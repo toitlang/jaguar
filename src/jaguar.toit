@@ -4,6 +4,7 @@
 
 import crypto.crc
 import http
+import io
 import log
 import reader
 import uuid
@@ -233,6 +234,35 @@ class Device:
         --chip=chip or "unknown"
         --config=config
 
+/**
+The offset of the image ID in the data of an image.
+
+An image consists of chunks that start with a word of relocation information. The
+  first chunk continues with the header of the flash allocation: a marker, a
+  checksum, and the ID.
+*/
+IMAGE-MARKER-OFFSET_ ::= system.BYTES-PER-WORD
+IMAGE-ID-OFFSET_ ::= IMAGE-MARKER-OFFSET_ + 8
+IMAGE-MARKER_ ::= 0xdeadface
+
+/**
+Extracts the image ID from the $data at the start of an image.
+Returns null if the data doesn't look like an image.
+*/
+image-id_ data/ByteArray -> uuid.Uuid?:
+  if data.size < IMAGE-ID-OFFSET_ + uuid.Uuid.SIZE: return null
+  if (io.LITTLE-ENDIAN.uint32 data IMAGE-MARKER-OFFSET_) != IMAGE-MARKER_: return null
+  // Copy the bytes, as the data might be handed over to another process.
+  return uuid.Uuid (data.copy IMAGE-ID-OFFSET_ (IMAGE-ID-OFFSET_ + uuid.Uuid.SIZE))
+
+/**
+Writes the image from the $reader to the flash.
+
+The system only knows one image for each ID. If there was a second one with the same
+  ID, its space would be lost, and after a restart the system could pick the wrong
+  one. Therefore, never writes an image that is already installed: if it doesn't have
+  a $name, uses the installed one, otherwise replaces it.
+*/
 flash-image image-size/int reader/reader.Reader name/string? defines/Map --crc32/int -> uuid.Uuid:
   with-timeout --ms=120_000: flash-mutex.do:
     image := registry_.install name defines:
@@ -242,25 +272,45 @@ flash-image image-size/int reader/reader.Reader name/string? defines/Map --crc32
           --initial_state=0xffff_ffff
           --xor_result=0xffff_ffff
       written-size := 0
-      writer := containers.ContainerImageWriter image-size
-      while written-size < image-size:
-        data := reader.read
-        if not data: break
-        summer.add data
-        // This is really subtle, but because the firmware writing crosses the RPC
-        // boundary, the provided data might get neutered and handed over to another
-        // process. In that case, the size after the call to writer.write is zero,
-        // which isn't great for tracking progress. So we update the written size
-        // before calling out to writer.write.
-        written-size += data.size
-        writer.write data
-      actual-crc32 := summer.get-as-int
-      if actual-crc32 != crc32:
-        logger.error "CRC32 mismatch."
-        writer.close
-        throw "CRC32 mismatch"
-      logger.debug "installing container image with $image-size bytes -> wrote $written-size bytes"
-      writer.commit --data=(name != null ? JAGUAR-INSTALLED-MAGIC : 0)
+      // Read enough to know the ID.
+      data/ByteArray? := reader.read
+      while data and data.size < (min image-size (IMAGE-ID-OFFSET_ + uuid.Uuid.SIZE)):
+        more := reader.read
+        if not more: break
+        data += more
+      id/uuid.Uuid? := data and image-id_ data
+      installed-name := id and registry_.name-of id
+      use-installed := id and not name and (installed-name != null or registry_.is-bundled id)
+      if use-installed: logger.debug "image is already installed"
+      writer := use-installed ? null : containers.ContainerImageWriter image-size
+      try:
+        while written-size < image-size:
+          if not data: break
+          summer.add data
+          // This is really subtle, but because the firmware writing crosses the RPC
+          // boundary, the provided data might get neutered and handed over to another
+          // process. In that case, the size after the call to writer.write is zero,
+          // which isn't great for tracking progress. So we update the written size
+          // before calling out to writer.write.
+          written-size += data.size
+          if writer: writer.write data
+          if written-size < image-size: data = reader.read
+        actual-crc32 := summer.get-as-int
+        if actual-crc32 != crc32:
+          logger.error "CRC32 mismatch."
+          throw "CRC32 mismatch"
+        if writer:
+          logger.debug "installing container image with $image-size bytes -> wrote $written-size bytes"
+          if installed-name: registry_.uninstall installed-name
+          // Stop the one of the firmware as well. It is back after a restart if the new
+          // one is uninstalled.
+          else if id and registry_.is-bundled id: containers.uninstall id
+          id = writer.commit --data=(name != null ? JAGUAR-INSTALLED-MAGIC : 0)
+      finally:
+        // If the upload was interrupted, the space in the flash must not stay
+        // reserved. Has no effect after a commit.
+        if writer: writer.close
+      id
 
     return image
   unreachable
@@ -357,7 +407,8 @@ start-image image/uuid.Uuid cause/string name/string? defines/Map -> none:
             wifi-manager.enable-network
 
     if not was-started:
-      // The container couldn't be started, or a firmware upgrade is pending.
+      // Probably means that a firmware upgrade is pending, or that the system
+      // couldn't start the container.
       // Either way, the 'on-stopped' above won't be called, so we enable
       // the network again here.
       wifi-manager.enable-network
@@ -372,6 +423,8 @@ started-containers_/Map ::= {:}
 
 /**
 Starts the given image, unless a firmware upgrade is pending.
+
+Logs an error if the system can't start the image.
 
 Returns whether the image was started or not.
 */
@@ -400,18 +453,7 @@ start-image_ -> bool
 
   cancel-timeout/Lambda? := null
 
-  // Start the image, but don't wait for it to run to completion.
-  container := containers.start image --on-stopped=:: | code/int |
-    started-containers_.remove image
-    if cancel-timeout: cancel-timeout.call
-
-    if code == 0:
-      logger.info "$nick stopped"
-    else:
-      logger.error "$nick stopped - exit code $code"
-
-    if on-stopped: on-stopped.call code
-
+  schedule-next-start := ::
     if interval:
       remaining-us := interval.in-us - (Time.monotonic-us - start-time)
       scheduled-callbacks.add (Duration --us=remaining-us+1) --callback=::
@@ -421,6 +463,28 @@ start-image_ -> bool
           if current-entry:
             logger.info "restarting container '$name' (interval restart)"
             start-image image "restarted" name current-entry[1]
+
+  // Start the image, but don't wait for it to run to completion.
+  container/containers.Container? := null
+  exception := catch:
+    container = containers.start image --on-stopped=:: | code/int |
+      started-containers_.remove image
+      if cancel-timeout: cancel-timeout.call
+
+      if code == 0:
+        logger.info "$nick stopped"
+      else:
+        logger.error "$nick stopped - exit code $code"
+
+      if on-stopped: on-stopped.call code
+
+      schedule-next-start.call
+  if exception:
+    // For example, because there isn't enough memory, or because the container was
+    // built with a different SDK. Don't let that affect Jaguar or other containers.
+    logger.error "$nick couldn't be started: $exception"
+    schedule-next-start.call
+    return false
   started-containers_[image] = container
 
   if timeout:
