@@ -279,10 +279,10 @@ func (d *Decoder) decode(forcePretty bool, forcePlain bool) {
 		} else {
 			separator := strings.Repeat("*", 78)
 			if strings.HasPrefix(line, "jag decode ") || strings.HasPrefix(line, "Backtrace:") {
-				fmt.Printf("\n" + separator + "\n")
+				fmt.Printf("\n%s\n", separator)
 				if Version != "" {
 					fmt.Printf("Decoding by `jag`, device has version <%s>\n", Version)
-					fmt.Printf(separator + "\n")
+					fmt.Printf("%s\n", separator)
 				}
 				if err := serialDecode(d.context, d.envelope, line, forcePretty, forcePlain); err != nil {
 					if len(postponed) != 0 {
@@ -294,7 +294,7 @@ func (d *Decoder) decode(forcePretty bool, forcePlain bool) {
 				} else {
 					postponed = []string{}
 				}
-				fmt.Printf(separator + "\n\n")
+				fmt.Printf("%s\n\n", separator)
 			} else {
 				if len(postponed) != 0 {
 					fmt.Println(strings.Join(postponed, "\n"))
