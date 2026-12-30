@@ -82,6 +82,9 @@ class PriorityQueue_:
     heap_[index] = heap_.last
     heap_[index].position = index
     heap_.resize (heap_.size - 1)
+    // The last element can come from a different part of the tree. As such, it
+    //   can be smaller than its new parent.
+    if index < heap_.size: bubble-up_ index
     // Move the element down the tree.
     bubble-down_ index
     element.position = -1

@@ -5,7 +5,6 @@
 package commands
 
 import (
-	"bufio"
 	"io"
 	"os"
 	"strconv"
@@ -69,7 +68,7 @@ func SimulateCmd() *cobra.Command {
 			// Goroutine that gets data from the pipe and converts it into
 			// lines.
 			go func() {
-				scanner := bufio.NewScanner(outReader)
+				scanner := newLineScanner(outReader)
 
 				decoder := NewDecoder(scanner, cmd.Context(), "")
 

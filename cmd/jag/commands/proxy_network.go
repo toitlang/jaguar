@@ -42,7 +42,19 @@ const (
 	udpIdentifyPort = 1990
 	// Broadcast.
 	udpIdentifyAddress = "255.255.255.255"
+
+	maxProxyBodySize = 16 << 20
 )
+
+type proxyDevice interface {
+	Ping() error
+	ListContainers() ([]byte, error)
+	Config() ([]byte, error)
+	Uninstall(containerName string) error
+	Firmware(newFirmware []byte) error
+	Install(containerName string, defines map[string]interface{}, containerImage []byte) error
+	Run(defines map[string]interface{}, image []byte) error
+}
 
 func runProxyServer(ud *uartDevice, identity *uartIdentity) error {
 	listener, err := net.Listen("tcp", ":0")
@@ -74,10 +86,22 @@ func runProxyServer(ud *uartDevice, identity *uartIdentity) error {
 		fmt.Printf("[jaguar.uart] INFO: the proxied device is now '%s' (id: '%s').\n", identity.Name, identity.Id)
 	})
 
+	mux := newProxyHandler(ud, proxied)
+
+	// Simulate a log print from the device.
+	fmt.Printf("[jaguar.uart] INFO: running Jaguar device '%s' (id: '%s'), proxied through 'http://%s:%d'.\n", identity.Name, identity.Id, localIP, localPort)
+	err = broadcastIdentity(proxied)
+	if err != nil {
+		return err
+	}
+	return http.Serve(listener, mux)
+}
+
+func newProxyHandler(ud proxyDevice, proxied *proxiedIdentity) http.Handler {
 	checkValidDeviceId := func(w http.ResponseWriter, r *http.Request) bool {
 		identity := proxied.Get()
 		deviceId := r.Header.Get(headerDeviceId)
-		if deviceId != "" && deviceId != identity.Id {
+		if deviceId == "" || deviceId != identity.Id {
 			w.WriteHeader(http.StatusForbidden)
 			w.Write([]byte("Device has id '" + identity.Id + "', jag is trying to talk to '" + deviceId + "'.\n"))
 			// TODO(florian): this print should be a log.
@@ -90,7 +114,7 @@ func runProxyServer(ud *uartDevice, identity *uartIdentity) error {
 	checkSameSDK := func(w http.ResponseWriter, r *http.Request) bool {
 		identity := proxied.Get()
 		sdkVersion := r.Header.Get(headerSdkVersion)
-		if sdkVersion != "" && sdkVersion != identity.SdkVersion {
+		if sdkVersion == "" || sdkVersion != identity.SdkVersion {
 			w.WriteHeader(http.StatusNotAcceptable)
 			w.Write([]byte("Device has SDK version '" + identity.SdkVersion + "', jag has '" + sdkVersion + "'.\n"))
 			// TODO(florian): this print should be a log.
@@ -108,13 +132,28 @@ func runProxyServer(ud *uartDevice, identity *uartIdentity) error {
 		return true
 	}
 
-	readBody := func(body io.Reader, length int64) ([]byte, error) {
-		result := make([]byte, length)
-		_, err := io.ReadFull(body, result)
-		if err != nil {
-			return nil, err
+	readBody := func(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+		if r.ContentLength < 0 {
+			w.WriteHeader(http.StatusLengthRequired)
+			return nil, false
 		}
-		return result, nil
+		if r.ContentLength > maxProxyBodySize {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			return nil, false
+		}
+		if r.Body == nil {
+			if r.ContentLength == 0 {
+				return []byte{}, true
+			}
+			w.WriteHeader(http.StatusBadRequest)
+			return nil, false
+		}
+		data, err := io.ReadAll(io.LimitReader(r.Body, r.ContentLength))
+		if err != nil || int64(len(data)) != r.ContentLength {
+			w.WriteHeader(http.StatusBadRequest)
+			return nil, false
+		}
+		return data, true
 	}
 
 	mux := http.NewServeMux()
@@ -179,12 +218,11 @@ func runProxyServer(ud *uartDevice, identity *uartIdentity) error {
 		if !checkValidDeviceId(w, r) || !checkIsPut(w, r) {
 			return
 		}
-		firmwareImage, err := readBody(r.Body, r.ContentLength)
-		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
+		firmwareImage, ok := readBody(w, r)
+		if !ok {
 			return
 		}
-		err = ud.Firmware(firmwareImage)
+		err := ud.Firmware(firmwareImage)
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
@@ -201,12 +239,11 @@ func runProxyServer(ud *uartDevice, identity *uartIdentity) error {
 			return
 		}
 		defines := extractDefines(r)
-		containerImage, err := readBody(r.Body, r.ContentLength)
-		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
+		containerImage, ok := readBody(w, r)
+		if !ok {
 			return
 		}
-		err = ud.Install(containerName, defines, containerImage)
+		err := ud.Install(containerName, defines, containerImage)
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
@@ -218,12 +255,11 @@ func runProxyServer(ud *uartDevice, identity *uartIdentity) error {
 			return
 		}
 		defines := extractDefines(r)
-		image, err := readBody(r.Body, r.ContentLength)
-		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
+		image, ok := readBody(w, r)
+		if !ok {
 			return
 		}
-		err = ud.Run(defines, image)
+		err := ud.Run(defines, image)
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
@@ -242,13 +278,7 @@ func runProxyServer(ud *uartDevice, identity *uartIdentity) error {
 		}
 	})
 
-	// Simulate a log print from the device.
-	fmt.Printf("[jaguar.uart] INFO: running Jaguar device '%s' (id: '%s'), proxied through 'http://%s:%d'.\n", identity.Name, identity.Id, localIP, localPort)
-	err = broadcastIdentity(proxied)
-	if err != nil {
-		return err
-	}
-	return http.Serve(listener, mux)
+	return mux
 }
 
 // proxiedIdentity is the identity of the proxied device. It changes if the

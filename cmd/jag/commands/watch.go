@@ -132,8 +132,23 @@ func (w *watcher) Errors() chan error {
 	return w.watcher.Errors
 }
 
-func (w *watcher) CountPaths() int {
-	return len(w.paths)
+func (w *watcher) Paths() []string {
+	w.Mutex.Lock()
+	defer w.Mutex.Unlock()
+
+	var res []string
+	for p := range w.paths {
+		res = append(res, p)
+	}
+	return res
+}
+
+func (w *watcher) IsWatched(path string) bool {
+	w.Mutex.Lock()
+	defer w.Mutex.Unlock()
+
+	_, ok := w.paths[path]
+	return ok
 }
 
 func (w *watcher) Watch(paths ...string) (err error) {
@@ -141,9 +156,15 @@ func (w *watcher) Watch(paths ...string) (err error) {
 	defer w.Mutex.Unlock()
 
 	for i, p := range paths {
-		if paths[i], err = filepath.EvalSymlinks(p); err != nil {
+		resolved, err := filepath.EvalSymlinks(p)
+		if os.IsNotExist(err) {
+			// Keep the path, in case the file is created again.
+			continue
+		}
+		if err != nil {
 			return err
 		}
+		paths[i] = resolved
 	}
 
 	candidateDirs := map[string]struct{}{}
@@ -204,20 +225,24 @@ func onWatchChanges(
 			defer os.Remove(tmpFile.Name())
 			tmpFile.Close()
 			cmd := sdk.ToitAnalyze(runCtx, "--dependency-file", tmpFile.Name(), "--dependency-format", "plain", entrypoint)
-			if err := cmd.Run(); err == nil {
-				if b, err := os.ReadFile(tmpFile.Name()); err == nil {
-					paths = parseDependeniesToDirs(b)
-				}
-			} else {
-				// A compilation error happened, we let the watch paths be if there was some.
-				if watcher.CountPaths() > 0 {
-					return
-				}
+			analyzeErr := cmd.Run()
+			// The dependencies are also written if there are compilation errors.
+			if b, err := os.ReadFile(tmpFile.Name()); err == nil {
+				paths = parseDependeniesToDirs(b)
+			}
+			if analyzeErr != nil {
+				// Because of the error, some dependencies might be missing. Also keep
+				// watching the files we know of.
+				paths = append(paths, watcher.Paths()...)
 			}
 		}
 
 		if len(paths) == 0 {
-			paths = []string{filepath.Dir(entrypoint)}
+			path, err := filepath.Abs(entrypoint)
+			if err != nil {
+				path = entrypoint
+			}
+			paths = []string{path}
 		}
 
 		if err := watcher.Watch(paths...); err != nil {
@@ -236,34 +261,34 @@ func onWatchChanges(
 	go runProgram(firstCtx)
 	return doneCh, func() {
 		defer close(doneCh)
-		fired := false
-		ticketDuration := 100 * time.Millisecond
-		ticker := time.NewTicker(ticketDuration)
-		defer ticker.Stop()
+		// Saving a file can lead to several events. Wait until there weren't any
+		// events for a short time, so that we don't run a half-written program.
+		const settleDuration = 100 * time.Millisecond
+		var settled <-chan time.Time
 		for {
 			select {
 			case event, ok := <-watcher.Events():
 				if !ok {
 					return
 				}
-				if _, ok = watcher.paths[event.Name]; !ok {
-					// Not a file we are watching.
+				if !watcher.IsWatched(event.Name) {
 					continue
 				}
-				if event.Op&fsnotify.Write == fsnotify.Write {
-					if !fired {
+				// Many editors write to a temporary file, which they then rename. In
+				// that case there is only a create event.
+				if event.Op&(fsnotify.Write|fsnotify.Create) != 0 {
+					if settled == nil {
 						fmt.Printf("File modified '%s'\n", event.Name)
-						previousCancel()
-						var innerCtx context.Context
-						innerCtx, previousCancel = context.WithCancel(ctx)
-						go updateWatcher(innerCtx)
-						go runProgram(innerCtx)
-						fired = true
-						ticker.Reset(ticketDuration)
 					}
+					settled = time.After(settleDuration)
 				}
-			case <-ticker.C:
-				fired = false
+			case <-settled:
+				settled = nil
+				previousCancel()
+				var innerCtx context.Context
+				innerCtx, previousCancel = context.WithCancel(ctx)
+				go updateWatcher(innerCtx)
+				go runProgram(innerCtx)
 			case err, ok := <-watcher.Errors():
 				if !ok {
 					return

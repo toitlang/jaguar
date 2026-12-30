@@ -13,8 +13,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/libp2p/go-reuseport"
@@ -69,21 +71,59 @@ func (d DeviceNetwork) MarshalYAML() (interface{}, error) {
 	return d.ToJson(), nil
 }
 
+// deviceClient is the HTTP client for the communication with devices.
+var deviceClient = newDeviceClient()
+
+func newDeviceClient() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = deviceProxy
+	dialer := &net.Dialer{
+		// The same values as in the default transport.
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+		Control: func(network, address string, conn syscall.RawConn) error {
+			return conn.Control(func(fd uintptr) {
+				// The connection also works without the timeout.
+				_ = setAcknowledgeTimeout(fd, lostDeviceTimeout)
+			})
+		},
+	}
+	transport.DialContext = dialer.DialContext
+	return &http.Client{Transport: transport}
+}
+
+// deviceProxy returns the proxy for a request to a device.
+//
+// Proxies are meant for the Internet and can't reach devices in the local
+// network.
+func deviceProxy(request *http.Request) (*url.URL, error) {
+	ip := net.ParseIP(request.URL.Hostname())
+	if ip != nil && (ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast()) {
+		return nil, nil
+	}
+	return http.ProxyFromEnvironment(request)
+}
+
 const (
 	pingTimeout = 3000 * time.Millisecond
+
+	// lostDeviceTimeout is the time after which a device counts as lost, if it
+	// doesn't acknowledge the data that was sent to it.
+	//
+	// It must be longer than the breaks that a device makes while it writes to
+	// its flash or connects to the WiFi again.
+	lostDeviceTimeout = 60 * time.Second
 )
 
 // newRequest creates a request to the device, with the device ID and SDK
 // version headers set.
 func (d DeviceNetwork) newRequest(ctx context.Context, sdk *SDK, method string, path string, body io.Reader) (*http.Request, error) {
-	lanIp, err := getLanIp()
-	if err != nil {
-		return nil, err
-	}
 	// If the device is on the same machine (proxied) use "localhost" instead of the
 	// public IP. This is more stable on Windows machines.
+	// Without a LAN IP the device can still be reachable, for example if it is
+	// simulated on this machine.
 	address := d.Address()
-	if strings.HasPrefix(address, "http://"+lanIp+":") {
+	if lanIp, err := getLanIp(); err == nil && strings.HasPrefix(address, "http://"+lanIp+":") {
 		address = "http://localhost:" + strings.TrimPrefix(address, "http://"+lanIp+":")
 	}
 	req, err := http.NewRequestWithContext(ctx, method, address+path, body)
@@ -102,7 +142,7 @@ func (d DeviceNetwork) Ping(ctx context.Context, sdk *SDK) bool {
 	if err != nil {
 		return false
 	}
-	res, err := http.DefaultClient.Do(req)
+	res, err := deviceClient.Do(req)
 	if err != nil {
 		return false
 	}
@@ -122,7 +162,7 @@ func (d DeviceNetwork) SendCode(ctx context.Context, sdk *SDK, request string, b
 	// Set a crc32 header of the bytes.
 	req.Header.Set(JaguarCRC32Header, fmt.Sprintf("%d", crc32.ChecksumIEEE(b)))
 
-	res, err := http.DefaultClient.Do(req)
+	res, err := deviceClient.Do(req)
 	if err != nil {
 		return err
 	}
@@ -140,7 +180,7 @@ func (d DeviceNetwork) ContainerList(ctx context.Context, sdk *SDK) (map[string]
 	if err != nil {
 		return nil, err
 	}
-	res, err := http.DefaultClient.Do(req)
+	res, err := deviceClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -168,7 +208,7 @@ func (d DeviceNetwork) GetConfig(ctx context.Context, sdk *SDK) (*DeviceConfig, 
 	if err != nil {
 		return nil, err
 	}
-	res, err := http.DefaultClient.Do(req)
+	res, err := deviceClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -194,7 +234,7 @@ func (d DeviceNetwork) ContainerUninstall(ctx context.Context, sdk *SDK, name st
 		return err
 	}
 	req.Header.Set(JaguarContainerNameHeader, name)
-	res, err := http.DefaultClient.Do(req)
+	res, err := deviceClient.Do(req)
 	if err != nil {
 		return err
 	}
@@ -217,7 +257,7 @@ func (d DeviceNetwork) UpdateFirmware(ctx context.Context, sdk *SDK, b []byte) e
 	}
 	req.ContentLength = int64(len(b))
 	defer fmt.Print("\n\n")
-	res, err := http.DefaultClient.Do(req)
+	res, err := deviceClient.Do(req)
 	if err != nil {
 		return err
 	}
@@ -242,7 +282,7 @@ func Identify(ctx context.Context, ds deviceSelect) ([]Device, error) {
 	if err != nil {
 		return nil, err
 	}
-	res, err := http.DefaultClient.Do(req)
+	res, err := deviceClient.Do(req)
 	if err != nil {
 		return nil, err
 	}

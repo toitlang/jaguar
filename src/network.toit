@@ -19,6 +19,9 @@ import .jaguar
 HTTP-PORT        ::= 9000
 IDENTIFY-PORT    ::= 1990
 IDENTIFY-ADDRESS ::= net.IpAddress.parse "255.255.255.255"
+BROADCAST-INTERVAL-MS_ ::= 200
+// The number of broadcasts in a row that may fail. Corresponds to 10 seconds.
+MAX-BROADCAST-FAILURES_ ::= 50
 STATUS-OK-JSON   ::= """{ "status": "OK" }"""
 
 HEADER-DEVICE-ID          ::= "X-Jaguar-Device-ID"
@@ -101,9 +104,18 @@ class EndpointHttp implements Endpoint:
     socket := network.udp-open
     try:
       socket.broadcast = true
+      failures := 0
       while not network.is-closed:
-        socket.send datagram
-        sleep --ms=200
+        // Sending can fail temporarily, for example because there isn't enough
+        // memory during an upload. An exception would also stop the HTTP server.
+        // Only give up if the network doesn't recover.
+        exception := catch --unwind=(: failures >= MAX-BROADCAST-FAILURES_):
+          socket.send datagram
+          failures = 0
+        if exception:
+          if failures == 0: logger.warn "failed to broadcast identity" --tags={"error": exception}
+          failures++
+        sleep --ms=BROADCAST-INTERVAL-MS_
     finally:
       socket.close
 

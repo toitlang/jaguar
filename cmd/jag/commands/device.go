@@ -204,7 +204,7 @@ func GetDevice(ctx context.Context, sdk *SDK, checkPing bool, deviceSelect devic
 			fmt.Printf("Found device '%s' again\n", d.Name())
 		}
 		deviceCfg.Set("device", d.ToJson())
-		if err := deviceCfg.WriteConfig(); err != nil {
+		if err := directory.WriteConfig(deviceCfg); err != nil {
 			return nil, err
 		}
 	}
