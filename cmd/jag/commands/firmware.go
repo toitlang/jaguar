@@ -152,7 +152,7 @@ func FirmwareUpdateCmd() *cobra.Command {
 					return nil
 				}
 				deviceCfg.Set("device", device.ToJson())
-				return deviceCfg.WriteConfig()
+				return directory.WriteConfig(deviceCfg)
 			})
 		},
 	}
