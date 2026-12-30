@@ -332,54 +332,11 @@ func sendCodeFromFile(
 
 	// Split the -D options into the ones we pass in the HTTP header for Jaguar
 	// and the ones we send along as assets.
-	headersMap := make(map[string]string)
-	headersMap[JaguarContainerNameHeader] = name
-	assetsMap := make(map[string]interface{})
-	for key, value := range defines {
-		if strings.HasPrefix(key, "jag.") {
-			if key == "jag.disabled" || key == "jag.wifi" {
-				if key == "jag.disabled" {
-					fmt.Println("Warning: jag.disabled is deprecated, use jag.wifi=false instead")
-				}
-				switch converted := value.(type) {
-				case bool:
-					if !converted {
-						headersMap[JaguarWifiDisabledHeader] = "true"
-					}
-				default:
-					return fmt.Errorf("jag.wifi must be a bool")
-				}
-			} else if key == "jag.timeout" {
-				switch converted := value.(type) {
-				case int:
-					headersMap[JaguarContainerTimeoutHeader] = fmt.Sprint(converted)
-				case string:
-					duration, err := time.ParseDuration(converted)
-					if err != nil {
-						return fmt.Errorf("cannot parse jag.timeout ('%s') as a duration", converted)
-					}
-					headersMap[JaguarContainerTimeoutHeader] = fmt.Sprint(int(math.Ceil(duration.Seconds())))
-				default:
-					return fmt.Errorf("jag.timeout must be a string or an int")
-				}
-			} else if key == "jag.interval" {
-				switch converted := value.(type) {
-				case string:
-					_, err := time.ParseDuration(converted)
-					if err != nil {
-						return fmt.Errorf("cannot parse jag.interval ('%s') as a duration", converted)
-					}
-					headersMap[JaguarContainerIntervalHeader] = converted
-				default:
-					return fmt.Errorf("cannot parse jag.interval ('%s') as a duration", converted)
-				}
-			} else {
-				return fmt.Errorf("unsupported Jaguar define: %s", key)
-			}
-		} else {
-			assetsMap[key] = value
-		}
+	headersMap, assetsMap, err := splitDefines(defines)
+	if err != nil {
+		return err
 	}
+	headersMap[JaguarContainerNameHeader] = name
 
 	if len(assetsMap) > 0 {
 		temporaryAssetsFile, err := os.CreateTemp("", "jag_run_*.assets")
@@ -412,6 +369,71 @@ func sendCodeFromFile(
 	elapsed := time.Since(startSend)
 	fmt.Printf("Success: Sent %dKB code to '%s' in %.2fs\n", len(b)/1024, device.Name(), elapsed.Seconds())
 	return nil
+}
+
+// splitDefines splits the defines into the headers for Jaguar and the
+// values that are sent along as assets.
+func splitDefines(defines map[string]interface{}) (map[string]string, map[string]interface{}, error) {
+	headersMap := make(map[string]string)
+	assetsMap := make(map[string]interface{})
+	for key, value := range defines {
+		if strings.HasPrefix(key, "jag.") {
+			if key == "jag.disabled" || key == "jag.wifi" {
+				if key == "jag.disabled" {
+					fmt.Println("Warning: jag.disabled is deprecated, use jag.wifi=false instead")
+				}
+				switch converted := value.(type) {
+				case bool:
+					if !converted {
+						headersMap[JaguarWifiDisabledHeader] = "true"
+					}
+				default:
+					return nil, nil, fmt.Errorf("jag.wifi must be a bool")
+				}
+			} else if key == "jag.timeout" {
+				switch converted := value.(type) {
+				case float64:
+					// Numbers are parsed as JSON, which only yields floats.
+					headersMap[JaguarContainerTimeoutHeader] = fmt.Sprint(int(math.Ceil(converted)))
+				case string:
+					duration, err := time.ParseDuration(converted)
+					if err != nil {
+						return nil, nil, fmt.Errorf("cannot parse jag.timeout ('%s') as a duration", converted)
+					}
+					headersMap[JaguarContainerTimeoutHeader] = fmt.Sprint(int(math.Ceil(duration.Seconds())))
+				default:
+					return nil, nil, fmt.Errorf("jag.timeout must be a number of seconds or a duration")
+				}
+			} else if key == "jag.interval" {
+				switch converted := value.(type) {
+				case string:
+					interval, err := time.ParseDuration(converted)
+					if err != nil {
+						return nil, nil, fmt.Errorf("cannot parse jag.interval ('%s') as a duration", converted)
+					}
+					if interval <= 0 {
+						return nil, nil, fmt.Errorf("jag.interval ('%s') must be positive", converted)
+					}
+					headersMap[JaguarContainerIntervalHeader] = toitDuration(interval)
+				default:
+					return nil, nil, fmt.Errorf("cannot parse jag.interval ('%v') as a duration", converted)
+				}
+			} else {
+				return nil, nil, fmt.Errorf("unsupported Jaguar define: %s", key)
+			}
+		} else {
+			assetsMap[key] = value
+		}
+	}
+
+	return headersMap, assetsMap, nil
+}
+
+// toitDuration formats the duration so that Toit's 'Duration.parse' accepts it.
+// Contrary to Go, Toit doesn't accept fractions of hours and minutes, or the
+// unit "µs". The String method doesn't generate such fractions.
+func toitDuration(d time.Duration) string {
+	return strings.ReplaceAll(d.String(), "µ", "u")
 }
 
 func buildAssets(ctx context.Context, sdk *SDK, output *os.File, inputPath string, assetsMap map[string]interface{}) error {
