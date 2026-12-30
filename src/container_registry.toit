@@ -67,7 +67,7 @@ class ContainerRegistry:
     images/List ::= containers.images
     images.do: | image/containers.ContainerImage |
       id ::= image.id
-      if not name-by-id_.contains id: containers.uninstall id
+      if not name-by-id_.contains id and not is-bundled_ image: containers.uninstall id
     if name: uninstall name
     // Now actually create the image by invoking the block.
     id ::= block.call
@@ -85,6 +85,9 @@ class ContainerRegistry:
 
   uninstall name/string -> uuid.Uuid?:
     id := id-by-name_.get name --if-absent=: return null
+    // Uninstalling would stop Jaguar. Without it, nobody can reach the device until
+    // it is reset.
+    if id == jaguar_: throw "'$name' is Jaguar itself"
     containers.uninstall id
     id-by-name_.remove name
     name-by-id_.remove id
@@ -94,6 +97,20 @@ class ContainerRegistry:
     // so that we guarantee that a newer revision of a program still has a newer
     // revision-number, even if it was uninstalled at some point.
     return id
+
+  /** The name of the installed container with the given $id, or null. */
+  name-of id/uuid.Uuid -> string?:
+    return name-by-id_.get id
+
+  /** Whether the container with the given $id is part of the firmware. */
+  is-bundled id/uuid.Uuid -> bool:
+    images/List ::= containers.images
+    return images.any: it.id == id and is-bundled_ it
+
+  // The system only knows the names of the containers that were installed in the
+  // firmware envelope.
+  is-bundled_ image/containers.ContainerImage -> bool:
+    return image.name != null
 
   contains name/string -> bool:
     return id-by-name_.contains name

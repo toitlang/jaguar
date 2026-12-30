@@ -7,10 +7,11 @@ package commands
 import (
 	"bufio"
 	"bytes"
-	"context"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
+	"os"
 	"sync"
 	"time"
 
@@ -31,12 +32,21 @@ const (
 
 	responseAck = 255
 
-	syncTimeoutSeconds = 600
+	syncTimeout = 10 * time.Minute
+	// The time after which another sync request is sent.
+	syncInterval = 2 * time.Second
+	// The time after which all bytes of a response must have arrived.
+	packetTimeout = 5 * time.Second
+	// The time we wait for a response or for an acknowledgement. The device
+	// might need to erase a large area of its flash first. It gives up on
+	// installing a container after 2 minutes.
+	responseTimeout = 2 * time.Minute
 )
 
 type HasDataReader interface {
 	io.Reader
 	HasData() bool
+	SetReadDeadline(deadline time.Time)
 }
 
 type uartDevice struct {
@@ -45,6 +55,8 @@ type uartDevice struct {
 	underlyingReader HasDataReader
 	bufferedReader   *bufio.Reader
 	syncId           int
+	// Whether a request failed. Data that belongs to it could still arrive.
+	isOutOfSync bool
 }
 
 func newUartDevice(writer io.Writer, reader HasDataReader) *uartDevice {
@@ -77,9 +89,6 @@ func (d *uartDevice) hasIncomingData() bool {
 }
 
 func (d *uartDevice) sync() error {
-	ctx, cancel := context.WithTimeout(context.Background(), syncTimeoutSeconds*time.Second)
-	defer cancel()
-
 	// Drain any data that is buffered so far.
 	for d.underlyingReader.HasData() {
 		_, err := d.underlyingReader.Read(nil)
@@ -91,70 +100,38 @@ func (d *uartDevice) sync() error {
 		d.bufferedReader.Reset(d.underlyingReader)
 	}
 
-	errc := make(chan error)
-	successc := make(chan struct{})
-	stopc := make(chan struct{})
-	done := false
-
-	go func() {
-		for !done {
-			// Use the '\n' of messages to align the reader.
-			data, err := d.bufferedReader.ReadBytes('\n')
-			if err != nil {
-				errc <- err
-				return
-			}
-			if len(data) == 0 {
-				continue
-			}
-			expectedSyncPacket := buildExpectedSyncResponse(d.syncId)
-			if !bytes.Equal(data, expectedSyncPacket) {
-				// Discard the data.
-				continue
-			}
-			successc <- struct{}{}
-			return
-		}
-	}()
-
-	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				errc <- ctx.Err()
-				return
-			case <-stopc:
-				return
-			default:
-				// Send a sync request.
-				// Increment before building, so that the read function can use the id without adjustments.
-				d.syncId++
-				syncRequest := buildSyncRequest(d.syncId)
-				err := d.writeAll(syncRequest)
-				if err != nil {
-					errc <- err
-					return
-				}
-				time.Sleep(2 * time.Second)
-			}
-		}
-	}()
-
-	for {
-		select {
-		case <-ctx.Done():
-			done = true
-			stopc <- struct{}{}
-			return ctx.Err()
-		case err := <-errc:
-			done = true
-			stopc <- struct{}{}
+	end := time.Now().Add(syncTimeout)
+	for time.Now().Before(end) {
+		d.syncId++
+		if err := d.writeAll(buildSyncRequest(d.syncId)); err != nil {
 			return err
-		case <-successc:
-			done = true
-			stopc <- struct{}{}
+		}
+		err := d.readSyncResponse()
+		if err == nil {
+			d.isOutOfSync = false
 			return nil
 		}
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			return err
+		}
+		// Send another request.
+	}
+	return fmt.Errorf("the device didn't respond to sync requests")
+}
+
+func (d *uartDevice) readSyncResponse() error {
+	expected := buildExpectedSyncResponse(d.syncId)
+	d.underlyingReader.SetReadDeadline(time.Now().Add(syncInterval))
+	for {
+		// Use the '\n' of messages to align the reader.
+		data, err := d.bufferedReader.ReadBytes('\n')
+		if err != nil {
+			return err
+		}
+		if bytes.Equal(data, expected) {
+			return nil
+		}
+		// Discard the data.
 	}
 }
 
@@ -278,7 +255,12 @@ func appendUint32Le(data []byte, value uint32) []byte {
 	return data
 }
 
-func (d *uartDevice) streamChunked(data []byte) error {
+func (d *uartDevice) streamChunked(data []byte) (err error) {
+	defer func() {
+		if err != nil {
+			d.isOutOfSync = true
+		}
+	}()
 	length := len(data)
 	// Start sending the image in chunks of 512 bytes.
 	// Expect a response for each chunk.
@@ -289,12 +271,15 @@ func (d *uartDevice) streamChunked(data []byte) error {
 			chunkSize = int(length) - written
 		}
 		chunk := data[written : written+chunkSize]
-		d.writeAll(chunk)
+		if err := d.writeAll(chunk); err != nil {
+			return err
+		}
 		written += chunkSize
 		consumed := 0
 		for consumed < chunkSize {
 			// Read the Ack. 3 bytes.
 			buffer := make([]byte, 3)
+			d.underlyingReader.SetReadDeadline(time.Now().Add(responseTimeout))
 			_, err := io.ReadFull(d.bufferedReader, buffer)
 			if err != nil {
 				return err
@@ -313,7 +298,8 @@ func (d *uartDevice) streamChunked(data []byte) error {
 
 func (d *uartDevice) sendRequest(command byte, payload []byte) ([]byte, error) {
 	// There should be no data in the reader. If there is, we sync first.
-	if d.hasIncomingData() {
+	// The same is true if an earlier request failed.
+	if d.isOutOfSync || d.hasIncomingData() {
 		err := d.sync()
 		if err != nil {
 			return nil, err
@@ -323,7 +309,12 @@ func (d *uartDevice) sendRequest(command byte, payload []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return d.ReceiveResponse(command)
+	response, err := d.ReceiveResponse(command)
+	if err != nil {
+		d.isOutOfSync = true
+		return nil, err
+	}
+	return response, nil
 }
 
 // WritePacket writes the given data as a packet.
@@ -359,10 +350,14 @@ func (d *uartDevice) writeAll(data []byte) error {
 // ReceiveResponse receives a response to the given command.
 // The returned data is the payload of the response, without the command byte.
 func (d *uartDevice) ReceiveResponse(command byte) ([]byte, error) {
+	d.underlyingReader.SetReadDeadline(time.Now().Add(responseTimeout))
 	lengthLsb, err := d.bufferedReader.ReadByte()
 	if err != nil {
 		return nil, err
 	}
+	// If the device was reset, then these bytes aren't a response, and the
+	// length can be wrong.
+	d.underlyingReader.SetReadDeadline(time.Now().Add(packetTimeout))
 	lengthMsb, err := d.bufferedReader.ReadByte()
 	if err != nil {
 		return nil, err

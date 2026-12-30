@@ -116,9 +116,11 @@ func FirmwareUpdateCmd() *cobra.Command {
 
 			// We get a new ID for the device, so entries in the device flash stored
 			// by an older version are invalidated.
-			return withFirmware(cmd, args, nil, device, func(newID string, envelopeFile *os.File, config map[string]interface{}, partitionArgs []string) error {
+			return withFirmware(cmd, args, nil, device, func(newID string, envelopeFile *os.File, config map[string]interface{}, _ []string) error {
 
-				firmwareBin, err := ExtractFirmwareBin(ctx, sdk, envelopeFile.Name(), config, partitionArgs...)
+				// An update only replaces the app. The firmware tool refuses partition
+				// arguments for it.
+				firmwareBin, err := ExtractFirmwareBin(ctx, sdk, envelopeFile.Name(), config)
 				if err != nil {
 					return err
 				}
@@ -138,14 +140,19 @@ func FirmwareUpdateCmd() *cobra.Command {
 				// have to scan and ping before they can use the device after the firmware update.
 				// If the update failed or if the device got a new IP address after rebooting, we
 				// will have to ping again.
+				oldID := device.ID()
 				device.SetID(newID)
 				device.SetSDKVersion(sdk.Version)
 				deviceCfg, err := directory.GetDeviceConfig()
 				if err != nil {
 					return err
 				}
+				// A device that was picked with '--device' doesn't become the default device.
+				if deviceCfg.GetString("device.id") != oldID {
+					return nil
+				}
 				deviceCfg.Set("device", device.ToJson())
-				return deviceCfg.WriteConfig()
+				return directory.WriteConfig(deviceCfg)
 			})
 		},
 	}

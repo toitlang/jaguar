@@ -8,6 +8,8 @@ import (
 	"bytes"
 	"encoding/base64"
 	"io"
+	"os"
+	"time"
 )
 
 const (
@@ -111,6 +113,15 @@ type chanReader struct {
 	errc <-chan error
 	// The part of the last chunk that didn't fit into the buffer of the caller.
 	rest []byte
+
+	deadline time.Time
+}
+
+// SetReadDeadline sets the deadline for following calls to Read.
+// They return os.ErrDeadlineExceeded if there isn't any data until then.
+// A zero value means that Read doesn't time out.
+func (cr *chanReader) SetReadDeadline(deadline time.Time) {
+	cr.deadline = deadline
 }
 
 // Read reads the available data into p.
@@ -120,7 +131,25 @@ func (cr *chanReader) Read(p []byte) (n int, err error) {
 		return cr.consume(p, cr.rest), nil
 	}
 
-	data, ok := <-cr.ch
+	var data []byte
+	var ok bool
+	select {
+	case data, ok = <-cr.ch:
+	default:
+		// Only look at the deadline if there isn't any data. If both are ready,
+		// then 'select' picks one of them randomly.
+		var timeout <-chan time.Time
+		if !cr.deadline.IsZero() {
+			timer := time.NewTimer(time.Until(cr.deadline))
+			defer timer.Stop()
+			timeout = timer.C
+		}
+		select {
+		case data, ok = <-cr.ch:
+		case <-timeout:
+			return 0, os.ErrDeadlineExceeded
+		}
+	}
 	if !ok {
 		return 0, io.EOF
 	}

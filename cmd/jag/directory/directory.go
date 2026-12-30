@@ -33,8 +33,17 @@ const (
 // Hackishly set by main.go.
 var IsReleaseBuild = false
 
+// lookupXdgDir returns the directory in the given XDG environment variable.
+// Empty variables and relative paths are ignored, as required by the XDG
+// specification. Otherwise, we would use (and clean up) directories that are
+// relative to the current directory.
+func lookupXdgDir(name string) (string, bool) {
+	path := os.Getenv(name)
+	return path, filepath.IsAbs(path)
+}
+
 func getConfigDirPath() (string, error) {
-	if path, ok := os.LookupEnv("XDG_CONFIG_HOME"); ok {
+	if path, ok := lookupXdgDir("XDG_CONFIG_HOME"); ok {
 		return path, nil
 	}
 
@@ -46,7 +55,7 @@ func getConfigDirPath() (string, error) {
 }
 
 func getStateDirPath() (string, error) {
-	if path, ok := os.LookupEnv("XDG_STATE_HOME"); ok {
+	if path, ok := lookupXdgDir("XDG_STATE_HOME"); ok {
 		return path, nil
 	}
 
@@ -58,7 +67,7 @@ func getStateDirPath() (string, error) {
 }
 
 func getCacheDirPath() (string, error) {
-	if path, ok := os.LookupEnv("XDG_CACHE_HOME"); ok {
+	if path, ok := lookupXdgDir("XDG_CACHE_HOME"); ok {
 		return path, nil
 	}
 
@@ -131,8 +140,8 @@ func GetSnapshotsPaths() ([]string, error) {
 	}
 
 	paths = append(paths, filepath.Join(stateDir, "toit", "snapshots"))
-	cachePath := filepath.Join(cacheDir, "jaguar", "snapshots")
-	homeCachePath := filepath.Join(home, ".cache", "jaguar", "snapshots")
+	cachePath := filepath.Join(cacheDir, "jaguar", legacySnapshotsDir)
+	homeCachePath := filepath.Join(home, ".cache", "jaguar", legacySnapshotsDir)
 	paths = append(paths, cachePath)
 	if cachePath != homeCachePath {
 		// For backwards compatibility add the home cache path as well.
@@ -187,6 +196,32 @@ func GetJagCachePath(jagVersion string) (string, error) {
 		return "", err
 	}
 	return filepath.Join(cachePath, "jaguar", jagVersion), nil
+}
+
+// legacySnapshotsDir is the directory in the cache that older versions of Jaguar
+// stored snapshots in. They are still needed to decode the stack traces of
+// containers that are installed on devices.
+const legacySnapshotsDir = "snapshots"
+
+// GetOldCachePaths returns the directories of the cache that belong to other
+// versions of Jaguar.
+func GetOldCachePaths(jagVersion string) ([]string, error) {
+	cachePath, err := GetJagCachePath("")
+	if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(cachePath)
+	if err != nil {
+		return nil, err
+	}
+	paths := []string{}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() && name != jagVersion && name != legacySnapshotsDir {
+			paths = append(paths, filepath.Join(cachePath, name))
+		}
+	}
+	return paths, nil
 }
 
 func GetSDKCachePath(jagVersion string) (string, error) {
@@ -299,22 +334,34 @@ func GetDeviceConfig() (*viper.Viper, error) {
 	return cfg, nil
 }
 
+// WriteConfig writes the configuration to its file.
+// Other processes never see a partially written file.
 func WriteConfig(cfg *viper.Viper) error {
 	file := cfg.ConfigFileUsed()
-	dir := filepath.Dir(file)
-	if _, err := os.Stat(dir); os.IsNotExist(err) {
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			return err
-		}
+	// If the file is a symbolic link, replace its target and not the link.
+	if resolved, err := filepath.EvalSymlinks(file); err == nil {
+		file = resolved
 	}
-
-	tmpFile := filepath.Join(filepath.Dir(file), ".config.tmp.yaml")
-	if err := cfg.WriteConfigAs(tmpFile); err != nil {
+	dir := filepath.Dir(file)
+	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
-	defer os.Remove(tmpFile)
 
-	return os.Rename(tmpFile, file)
+	// Several instances of Jaguar can write the configuration at the same time.
+	tmpFile, err := os.CreateTemp(dir, ".config.*.yaml")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmpFile.Name())
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+
+	if err := cfg.WriteConfigAs(tmpFile.Name()); err != nil {
+		return err
+	}
+	copyOwner(dir, tmpFile.Name())
+	return os.Rename(tmpFile.Name(), file)
 }
 
 func Executable(str string) string {

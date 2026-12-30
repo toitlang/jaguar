@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -239,6 +240,26 @@ func crashDecode(ctx context.Context, envelope string, backtrace string) error {
 	return stacktraceCommand.Run()
 }
 
+// The scanner's default limit of 64KB is too small for large system messages,
+// such as heap dumps.
+const maxLineSize = 1024 * 1024
+
+// newLineScanner creates a scanner that returns the lines of the reader.
+// If a line is too long returns it in pieces, whereas the default scanner
+// would stop.
+func newLineScanner(reader io.Reader) *bufio.Scanner {
+	scanner := bufio.NewScanner(reader)
+	scanner.Buffer(nil, maxLineSize)
+	scanner.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		advance, token, err := bufio.ScanLines(data, atEOF)
+		if advance == 0 && len(data) >= maxLineSize {
+			return len(data), data, nil
+		}
+		return advance, token, err
+	})
+	return scanner
+}
+
 type Decoder struct {
 	scanner  *bufio.Scanner
 	context  context.Context
@@ -279,10 +300,10 @@ func (d *Decoder) decode(forcePretty bool, forcePlain bool) {
 		} else {
 			separator := strings.Repeat("*", 78)
 			if strings.HasPrefix(line, "jag decode ") || strings.HasPrefix(line, "Backtrace:") {
-				fmt.Printf("\n" + separator + "\n")
+				fmt.Printf("\n%s\n", separator)
 				if Version != "" {
 					fmt.Printf("Decoding by `jag`, device has version <%s>\n", Version)
-					fmt.Printf(separator + "\n")
+					fmt.Printf("%s\n", separator)
 				}
 				if err := serialDecode(d.context, d.envelope, line, forcePretty, forcePlain); err != nil {
 					if len(postponed) != 0 {
@@ -294,7 +315,7 @@ func (d *Decoder) decode(forcePretty bool, forcePlain bool) {
 				} else {
 					postponed = []string{}
 				}
-				fmt.Printf(separator + "\n\n")
+				fmt.Printf("%s\n\n", separator)
 			} else {
 				if len(postponed) != 0 {
 					fmt.Println(strings.Join(postponed, "\n"))

@@ -82,7 +82,7 @@ func PortSetCmd() *cobra.Command {
 
 			if len(args) == 1 {
 				cfg.Set("port", args[0])
-				return cfg.WriteConfig()
+				return directory.WriteConfig(cfg)
 			}
 
 			_, err = GetPort(cfg, all, true)
@@ -230,7 +230,7 @@ func linuxFilterPaths(paths []string) []string {
 	res := []string(nil)
 	for _, path := range paths {
 		if strings.Contains(path, "tty") {
-			if strings.Contains(path, "USB") || strings.Contains(path, "ACM0") {
+			if strings.Contains(path, "USB") || strings.Contains(path, "ACM") {
 				res = append(res, path)
 			}
 		}
@@ -255,7 +255,7 @@ func GetPort(cfg *viper.Viper, all bool, reset bool) (string, error) {
 		return "", err
 	}
 	cfg.Set("port", port)
-	if err := cfg.WriteConfig(); err != nil {
+	if err := directory.WriteConfig(cfg); err != nil {
 		return "", err
 	}
 	return port, nil
