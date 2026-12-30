@@ -68,11 +68,11 @@ func newTestProxyHandler(t *testing.T) (*fakeProxyDevice, *uartIdentity, http.Ha
 		Chip:       "esp32",
 		SdkVersion: "v2.0.0-alpha.1",
 	}
-	payload, err := createIdentityPayload(identity, "127.0.0.1", 9000)
-	if err != nil {
-		t.Fatalf("createIdentityPayload failed: %v", err)
+	proxied := &proxiedIdentity{address: "http://127.0.0.1:9000"}
+	if err := proxied.Set(identity); err != nil {
+		t.Fatalf("proxied.Set failed: %v", err)
 	}
-	return dev, identity, newProxyHandler(dev, identity, payload)
+	return dev, identity, newProxyHandler(dev, proxied)
 }
 
 func TestProxyHandlerRequiresDeviceIdHeader(t *testing.T) {
