@@ -1,9 +1,8 @@
-sdk: ^2.0.0-alpha.145
+sdk: ^2.0.0-alpha.196
 prefixes:
-  http: pkg-http
+  http: github.com/toitlang/pkg-http-2
 packages:
-  pkg-http:
+  github.com/toitlang/pkg-http-2:
+    hash: 62d6e2aacf145ce70c59d9afb49478b8ac221352
     url: github.com/toitlang/pkg-http
-    name: http
-    version: 2.7.2
-    hash: 614dd0f374e70aab09f12e9466a35b779b9a8d63
+    version: 2.17.0
