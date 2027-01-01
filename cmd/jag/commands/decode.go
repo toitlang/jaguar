@@ -269,7 +269,8 @@ func NewDecoder(scanner *bufio.Scanner, ctx context.Context, envelope string) *D
 	return &Decoder{scanner, ctx, envelope}
 }
 
-func (d *Decoder) decode(forcePretty bool, forcePlain bool) {
+func (d *Decoder) decode(forcePretty bool, forcePlain bool, noColor bool) {
+	colorLogs := deviceLogColorEnabled(forcePlain, noColor)
 	POSTPONED_LINES := map[string]bool{
 		"----": true,
 		"Received a Toit system message. Executing the command below will": true,
@@ -325,7 +326,7 @@ func (d *Decoder) decode(forcePretty bool, forcePlain bool) {
 					fmt.Println(strings.Join(postponed, "\n"))
 					postponed = []string{}
 				}
-				fmt.Println(line)
+				fmt.Println(colorizeDeviceLogLine(line, colorLogs))
 			}
 		}
 	}
