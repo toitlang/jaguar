@@ -299,8 +299,6 @@ flash-image image-size/int reader/reader.Reader name/string? defines/Map --crc32
             if exception:
               throw "container image is too large for available storage ($image-size bytes)"
           if written-size < image-size: data = reader.read
-        if writer and written-size < image-size:
-          throw "container image is too large for available storage ($image-size bytes)"
         actual-crc32 := summer.get-as-int
         if actual-crc32 != crc32:
           logger.error "CRC32 mismatch."
