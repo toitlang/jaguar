@@ -293,8 +293,14 @@ flash-image image-size/int reader/reader.Reader name/string? defines/Map --crc32
           // which isn't great for tracking progress. So we update the written size
           // before calling out to writer.write.
           written-size += data.size
-          if writer: writer.write data
+          if writer:
+            exception := catch:
+              writer.write data
+            if exception:
+              throw "container image is too large for available storage ($image-size bytes)"
           if written-size < image-size: data = reader.read
+        if writer and written-size < image-size:
+          throw "container image is too large for available storage ($image-size bytes)"
         actual-crc32 := summer.get-as-int
         if actual-crc32 != crc32:
           logger.error "CRC32 mismatch."
