@@ -72,7 +72,7 @@ func SimulateCmd() *cobra.Command {
 
 				decoder := NewDecoder(scanner, cmd.Context(), "")
 
-				decoder.decode(pretty, plain)
+				decoder.decode(pretty, plain, false)
 			}()
 
 			simCmd := sdk.ToitRunSnapshot(ctx, snapshot, strconv.Itoa(int(port)), id.String(), name)

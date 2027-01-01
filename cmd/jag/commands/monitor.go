@@ -65,6 +65,10 @@ func MonitorCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			noColor, err := cmd.Flags().GetBool("no-color")
+			if err != nil {
+				return err
+			}
 
 			fmt.Printf("Starting serial monitor of port '%s' ...\n", port)
 			dev, err := serialOpen(port, int(baud))
@@ -110,7 +114,7 @@ func MonitorCmd() *cobra.Command {
 			decoder := NewDecoder(scanner, ctx, envelope)
 			done := make(chan error, 1)
 			go func() {
-				decoder.decode(pretty, plain)
+				decoder.decode(pretty, plain, noColor)
 				done <- scanner.Err()
 			}()
 
@@ -128,6 +132,7 @@ func MonitorCmd() *cobra.Command {
 	cmd.Flags().BoolP("attach", "a", false, "attach to the serial output without rebooting it")
 	cmd.Flags().BoolP("force-pretty", "r", false, "force output to use terminal graphics")
 	cmd.Flags().BoolP("force-plain", "l", false, "force output to use plain ASCII text")
+	cmd.Flags().Bool("no-color", false, "disable ANSI colors in device log lines")
 	cmd.Flags().Uint("baud", 115200, "the baud rate for serial monitoring; defaults to 921600 in proxy mode")
 	cmd.Flags().Bool("proxy", false, "proxy the connected device to the local network")
 	cmd.Flags().String("envelope", "", "name or path of the firmware envelope")
